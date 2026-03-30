@@ -1,0 +1,146 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: raguser
+      POSTGRES_PASSWORD: ragpass
+      POSTGRES_DB: ragplatform
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U raguser -d ragplatform"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  auth-service:
+    build: ./auth-service
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragplatform
+      SPRING_DATASOURCE_USERNAME: raguser
+      SPRING_DATASOURCE_PASSWORD: ragpass
+      JWT_SECRET: ${JWT_SECRET:-supersecretkey32charsminimumhereXX}
+      JWT_EXPIRATION: 86400000
+      JWT_REFRESH_EXPIRATION: 604800000
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    build: ./gateway
+    ports:
+      - "8000:8000"
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8080
+      INGESTION_SERVICE_URL: http://ingestion-service:8001
+      EMBEDDING_SERVICE_URL: http://embedding-service:8003
+      RETRIEVAL_SERVICE_URL: http://retrieval-service:8004
+      COURSE_BUILDER_SERVICE_URL: http://course-builder-service:8005
+      JWT_SECRET: ${JWT_SECRET:-supersecretkey32charsminimumhereXX}
+    depends_on:
+      - auth-service
+      - ingestion-service
+      - retrieval-service
+      - course-builder-service
+
+  ingestion-service:
+    build: ./ingestion-service
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  parser-ocr-service:
+    build: ./parser-ocr-service
+    environment:
+      DATABASE_URL: postgresql+psycopg2://raguser:ragpass@postgres:5432/ragplatform
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  embedding-service:
+    build: ./embedding-service
+    ports:
+      - "8003:8003"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  retrieval-service:
+    build: ./retrieval-service
+    ports:
+      - "8004:8004"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  course-builder-service:
+    build: ./course-builder-service
+    ports:
+      - "8005:8005"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
+      RETRIEVAL_SERVICE_URL: http://retrieval-service:8004
+      YANDEX_API_KEY: ${YANDEX_API_KEY:-}
+      YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:-}
+      YANDEX_LLM_MODEL: ${YANDEX_LLM_MODEL:-qwen2.5-72b-instruct}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      retrieval-service:
+        condition: service_started
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    environment:
+      VITE_API_URL: http://localhost:8000
+    depends_on:
+      - gateway
+
+volumes:
+  postgres_data:
+  uploads_data:
