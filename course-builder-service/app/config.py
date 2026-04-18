@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     # Yandex AI Studio
     yandex_api_key: str = ""
     yandex_folder_id: str = ""
-    yandex_llm_model: str = "qwen3-235b-a22b-fp8/latest"
+    yandex_llm_model: str = "deepseek-v32/latest"
     yandex_api_base: str = "https://ai.api.cloud.yandex.net/v1"
 
     class Config:

@@ -30,6 +30,10 @@ public class User {
     @Builder.Default
     private String role = "USER";
 
+    @Builder.Default
+    @Column(name = "email_verified")
+    private boolean emailVerified = false;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private OffsetDateTime createdAt;

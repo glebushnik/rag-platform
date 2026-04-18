@@ -42,6 +42,26 @@ public class AuthController {
         return ResponseEntity.ok(authService.validate(header.replace("Bearer ", "")));
     }
 
+    @GetMapping("/profile")
+    public ResponseEntity<ProfileResponse> getProfile(@RequestHeader("X-User-Id") UUID userId) {
+        return ResponseEntity.ok(authService.getProfile(userId));
+    }
+
+    @PutMapping("/profile")
+    public ResponseEntity<ProfileResponse> updateProfile(
+            @RequestHeader("X-User-Id") UUID userId,
+            @Valid @RequestBody UpdateProfileRequest req) {
+        return ResponseEntity.ok(authService.updateProfile(userId, req));
+    }
+
+    @PostMapping("/change-password")
+    public ResponseEntity<Map<String, String>> changePassword(
+            @RequestHeader("X-User-Id") UUID userId,
+            @Valid @RequestBody ChangePasswordRequest req) {
+        authService.changePassword(userId, req);
+        return ResponseEntity.ok(Map.of("status", "ok"));
+    }
+
     @GetMapping("/health")
     public ResponseEntity<Map<String, String>> health() {
         return ResponseEntity.ok(Map.of("status", "UP", "service", "auth-service"));

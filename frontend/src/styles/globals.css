@@ -4,11 +4,11 @@
 
 @layer base {
   * {
-    @apply border-stone-200;
+    @apply border-stone-200 dark:border-stone-700;
   }
 
   body {
-    @apply bg-stone-50 text-stone-900 antialiased;
+    @apply bg-stone-50 text-stone-900 antialiased dark:bg-stone-900 dark:text-stone-100;
   }
 
   #root {
@@ -39,8 +39,8 @@
 
 @layer utilities {
   .skeleton-shimmer {
-    background: linear-gradient(90deg, #e7e5e4 25%, #d6d3d1 37%, #e7e5e4 63%);
-    background-size: 200% 100%;
-    animation: shimmer 1.5s ease-in-out infinite;
+    background: linear-gradient(90deg, #f5f5f4 25%, #e7e5e4 37%, #f5f5f4 63%);
+    background-size: 400% 100%;
+    animation: shimmer 2s ease-in-out infinite;
   }
 }

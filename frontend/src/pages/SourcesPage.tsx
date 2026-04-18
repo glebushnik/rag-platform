@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { Upload, Link as LinkIcon, Trash2, X, Database } from 'lucide-react'
 import { sourcesApi, Source } from '../api/sources'
 import { motion, AnimatePresence } from 'framer-motion'
-import { TableRowSkeleton } from '../components/Skeleton'
+import { TableRowSkeleton, PageFade } from '../components/Skeleton'
 
 export default function SourcesPage() {
   const [sources, setSources] = useState<Source[] | null>(null)
@@ -144,42 +144,47 @@ export default function SourcesPage() {
             </tr>
           </thead>
           <tbody>
-            {sources === null
-              ? Array.from({ length: 5 }).map((_, i) => <TableRowSkeleton key={i} />)
-              : sources.length === 0
-              ? (
+            <PageFade
+              isLoading={sources === null}
+              skeleton={
+                <>{Array.from({ length: 5 }).map((_, i) => <TableRowSkeleton key={i} />)}</>
+              }
+            >
+              {sources !== null && sources.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-16 text-center">
-                    <Database size={32} className="mx-auto text-stone-200 mb-3" strokeWidth={1.5} />
+                  <td colSpan={6} className="py-20 px-8 text-center">
+                    <Database size={32} className="mx-auto text-stone-200 dark:text-stone-600 mb-3" strokeWidth={1.5} />
                     <p className="text-sm text-stone-400">Нет источников</p>
-                    <p className="text-xs text-stone-300 mt-1">Загрузите первый документ для начала работы</p>
+                    <p className="text-xs text-stone-300 dark:text-stone-500 mt-1">Загрузите первый документ для начала работы</p>
                   </td>
                 </tr>
-              )
-              : sources.map(s => (
-                <tr
-                  key={s.id}
-                  className="border-b border-stone-50 hover:bg-stone-50/50 transition-colors"
-                >
-                  <td className="px-5 py-4 text-sm text-stone-700 max-w-[240px] truncate">{s.name}</td>
-                  <td className="px-5 py-4">
-                    <span className="inline-block px-2 py-0.5 text-xs font-medium text-accent bg-accent/10 rounded-md">
-                      {s.type}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-xs text-stone-400 tabular-nums">{formatSize(s.file_size)}</td>
-                  <td className="px-5 py-4"><span className={`badge badge-${s.status}`}>{s.status}</span></td>
-                  <td className="px-5 py-4 text-xs text-stone-400">{new Date(s.created_at).toLocaleDateString('ru')}</td>
-                  <td className="px-5 py-4">
-                    <button
-                      onClick={() => handleDelete(s.id)}
-                      className="p-1.5 text-stone-300 hover:text-red-500 rounded-lg hover:bg-red-50 transition-colors"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              ) : (
+                sources?.map(s => (
+                  <tr
+                    key={s.id}
+                    className="border-b border-stone-50 hover:bg-stone-50/50 transition-colors"
+                  >
+                    <td className="px-5 py-4 text-sm text-stone-700 max-w-[240px] truncate">{s.name}</td>
+                    <td className="px-5 py-4">
+                      <span className="inline-block px-2 py-0.5 text-xs font-medium text-accent bg-accent/10 rounded-md">
+                        {s.type}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 text-xs text-stone-400 tabular-nums">{formatSize(s.file_size)}</td>
+                    <td className="px-5 py-4"><span className={`badge badge-${s.status}`}>{s.status}</span></td>
+                    <td className="px-5 py-4 text-xs text-stone-400">{new Date(s.created_at).toLocaleDateString('ru')}</td>
+                    <td className="px-5 py-4">
+                      <button
+                        onClick={() => handleDelete(s.id)}
+                        className="p-1.5 text-stone-300 hover:text-red-500 rounded-lg hover:bg-red-50 transition-colors"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </PageFade>
           </tbody>
         </table>
       </div>

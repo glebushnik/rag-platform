@@ -7,7 +7,10 @@ import DashboardPage from './pages/DashboardPage'
 import SourcesPage from './pages/SourcesPage'
 import CoursesPage from './pages/CoursesPage'
 import CourseDetailPage from './pages/CourseDetailPage'
+import CommunityPage from './pages/CommunityPage'
 import AdminPage from './pages/AdminPage'
+import ProfilePage from './pages/ProfilePage'
+import AnalyticsPage from './pages/AnalyticsPage'
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const token = useAuthStore(s => s.token)
@@ -25,6 +28,9 @@ export default function App() {
           <Route path="sources" element={<SourcesPage />} />
           <Route path="courses" element={<CoursesPage />} />
           <Route path="courses/:id" element={<CourseDetailPage />} />
+          <Route path="community" element={<CommunityPage />} />
+          <Route path="analytics" element={<AnalyticsPage />} />
+          <Route path="profile" element={<ProfilePage />} />
           <Route path="admin" element={<AdminPage />} />
         </Route>
       </Routes>

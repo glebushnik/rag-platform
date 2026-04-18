@@ -5,7 +5,7 @@ import { sourcesApi, Source } from '../api/sources'
 import { coursesApi, Course } from '../api/courses'
 import { useAuthStore } from '../store/auth'
 import { motion } from 'framer-motion'
-import { CardSkeleton, ListItemSkeleton } from '../components/Skeleton'
+import { CardSkeleton, ListItemSkeleton, PageFade } from '../components/Skeleton'
 
 const stagger = {
   animate: { transition: { staggerChildren: 0.06 } },
@@ -47,10 +47,17 @@ export default function DashboardPage() {
         <p className="mt-1 text-stone-500">Обзор платформы</p>
       </motion.div>
 
-      <motion.div variants={fadeUp} className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        {isLoading
-          ? Array.from({ length: 4 }).map((_, i) => <CardSkeleton key={i} />)
-          : stats.map(({ label, value, sub, icon: Icon }) => (
+      <motion.div variants={fadeUp} className="mb-8">
+        <PageFade
+          isLoading={isLoading}
+          skeleton={
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {Array.from({ length: 4 }).map((_, i) => <CardSkeleton key={i} />)}
+            </div>
+          }
+        >
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {stats.map(({ label, value, sub, icon: Icon }) => (
               <div
                 key={label}
                 className="bg-white rounded-2xl border border-stone-200 p-5 transition-shadow hover:shadow-md"
@@ -63,6 +70,8 @@ export default function DashboardPage() {
                 <p className="text-xs text-stone-400 mt-1">{sub}</p>
               </div>
             ))}
+          </div>
+        </PageFade>
       </motion.div>
 
       <motion.div variants={fadeUp} className="grid grid-cols-1 lg:grid-cols-5 gap-4">
@@ -76,22 +85,27 @@ export default function DashboardPage() {
               Все <ArrowUpRight size={12} />
             </Link>
           </div>
-          {isLoading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => <ListItemSkeleton key={i} />)}
-            </div>
-          ) : sources!.length === 0 ? (
-            <p className="text-sm text-stone-400 py-8 text-center">Нет источников</p>
-          ) : (
-            <div className="divide-y divide-stone-100">
-              {sources!.slice(0, 5).map(s => (
-                <div key={s.id} className="flex items-center justify-between py-3">
-                  <span className="text-sm text-stone-700 truncate mr-4">{s.name}</span>
-                  <span className={`badge badge-${s.status}`}>{s.status}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <PageFade
+            isLoading={isLoading}
+            skeleton={
+              <div className="space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => <ListItemSkeleton key={i} />)}
+              </div>
+            }
+          >
+            {sources!?.length === 0 ? (
+              <p className="text-sm text-stone-400 py-8 text-center">Нет источников</p>
+            ) : (
+              <div className="divide-y divide-stone-100">
+                {sources?.slice(0, 5).map(s => (
+                  <div key={s.id} className="flex items-center justify-between py-3">
+                    <span className="text-sm text-stone-700 truncate mr-4">{s.name}</span>
+                    <span className={`badge badge-${s.status}`}>{s.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </PageFade>
         </div>
 
         <div className="lg:col-span-2 bg-white rounded-2xl border border-stone-200 p-6">
@@ -104,27 +118,32 @@ export default function DashboardPage() {
               Все <ArrowUpRight size={12} />
             </Link>
           </div>
-          {isLoading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => <ListItemSkeleton key={i} />)}
-            </div>
-          ) : courses!.length === 0 ? (
-            <p className="text-sm text-stone-400 py-8 text-center">Нет курсов</p>
-          ) : (
-            <div className="divide-y divide-stone-100">
-              {courses!.slice(0, 5).map(c => (
-                <div key={c.id} className="flex items-center justify-between py-3">
-                  <Link
-                    to={`/courses/${c.id}`}
-                    className="text-sm text-stone-700 hover:text-stone-900 truncate mr-4 transition-colors"
-                  >
-                    {c.title}
-                  </Link>
-                  <span className={`badge badge-${c.status}`}>{c.status}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <PageFade
+            isLoading={isLoading}
+            skeleton={
+              <div className="space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => <ListItemSkeleton key={i} />)}
+              </div>
+            }
+          >
+            {courses!?.length === 0 ? (
+              <p className="text-sm text-stone-400 py-8 text-center">Нет курсов</p>
+            ) : (
+              <div className="divide-y divide-stone-100">
+                {courses?.slice(0, 5).map(c => (
+                  <div key={c.id} className="flex items-center justify-between py-3">
+                    <Link
+                      to={`/courses/${c.id}`}
+                      className="text-sm text-stone-700 hover:text-stone-900 truncate mr-4 transition-colors"
+                    >
+                      {c.title}
+                    </Link>
+                    <span className={`badge badge-${c.status}`}>{c.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </PageFade>
         </div>
       </motion.div>
     </motion.div>

@@ -1,9 +1,118 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ArrowLeft, ChevronDown, ChevronRight } from 'lucide-react'
-import { coursesApi, Course, CourseContent } from '../api/courses'
-import { motion } from 'framer-motion'
-import { Skeleton } from '../components/Skeleton'
+import {
+  ArrowLeft, ChevronDown, ChevronRight, Download, Share2, Check,
+  BookOpen, CheckCircle, HelpCircle, Eye, EyeOff,
+  Search, FileText, List, BookMarked, PenTool,
+} from 'lucide-react'
+import { coursesApi, Course, CourseContent, CourseProgress, QuizItem } from '../api/courses'
+import { communityApi } from '../api/community'
+import { motion, AnimatePresence } from 'framer-motion'
+import { Skeleton, PageFade } from '../components/Skeleton'
+import ReactMarkdown from 'react-markdown'
+
+function QuizSection({ quiz }: { quiz: QuizItem[] }) {
+  const [revealed, setRevealed] = useState<Set<number>>(new Set())
+
+  if (!quiz || quiz.length === 0) return null
+
+  const toggle = (i: number) => {
+    const next = new Set(revealed)
+    if (next.has(i)) next.delete(i)
+    else next.add(i)
+    setRevealed(next)
+  }
+
+  return (
+    <div className="mt-5 p-4 bg-indigo-50/60 dark:bg-indigo-900/10 rounded-xl border border-indigo-100 dark:border-indigo-800/30">
+      <div className="flex items-center gap-2 mb-3">
+        <HelpCircle size={14} className="text-accent" />
+        <span className="text-xs font-semibold text-accent uppercase tracking-wider">
+          Проверь себя
+        </span>
+      </div>
+      <div className="space-y-3">
+        {quiz.map((q, i) => (
+          <div
+            key={i}
+            className="bg-white dark:bg-stone-800 rounded-lg p-3 border border-stone-100 dark:border-stone-700"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
+                <span className="text-accent mr-1.5">{i + 1}.</span>
+                {q.question}
+              </p>
+              <button
+                onClick={() => toggle(i)}
+                className="shrink-0 p-1.5 rounded-lg text-stone-400 hover:text-accent hover:bg-accent/5 transition-colors"
+                title={revealed.has(i) ? 'Скрыть ответ' : 'Показать ответ'}
+              >
+                {revealed.has(i) ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+            </div>
+            <AnimatePresence>
+              {revealed.has(i) && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                  className="overflow-hidden"
+                >
+                  <p className="mt-2 pt-2 border-t border-stone-100 dark:border-stone-700 text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
+                    {q.answer}
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const DETAIL_STEPS = [
+  { step: 1, label: 'Поиск материалов', icon: Search },
+  { step: 2, label: 'Анализ и суммаризация', icon: FileText },
+  { step: 3, label: 'Составление плана', icon: List },
+  { step: 4, label: 'Подбор материалов', icon: BookMarked },
+  { step: 5, label: 'Написание уроков', icon: PenTool },
+]
+
+function DetailPipeline({ currentStep }: { currentStep: number | null | undefined }) {
+  const step = currentStep || 0
+  return (
+    <div className="space-y-2">
+      {DETAIL_STEPS.map((ps) => {
+        const Icon = ps.icon
+        const isDone = step > ps.step
+        const isActive = step === ps.step
+        return (
+          <div key={ps.step} className="flex items-center gap-3">
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-all duration-500 ${
+              isDone
+                ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600'
+                : isActive
+                  ? 'bg-accent/15 text-accent'
+                  : 'bg-stone-100 dark:bg-stone-700 text-stone-300 dark:text-stone-500'
+            }`}>
+              {isDone ? <Check size={12} strokeWidth={2.5} /> : <Icon size={12} />}
+            </div>
+            <span className={`text-xs font-medium transition-colors ${
+              isDone ? 'text-emerald-600' : isActive ? 'text-accent' : 'text-stone-300 dark:text-stone-500'
+            }`}>
+              {ps.label}
+            </span>
+            {isActive && (
+              <span className="h-3 w-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 
 export default function CourseDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -11,6 +120,11 @@ export default function CourseDetailPage() {
   const [course, setCourse] = useState<Course | null>(null)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [polling, setPolling] = useState(false)
+  const [progress, setProgress] = useState<CourseProgress | null>(null)
+  const [completedSections, setCompletedSections] = useState<Set<string>>(new Set())
+  const [publishing, setPublishing] = useState(false)
+  const [published, setPublished] = useState(false)
+  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
     if (!id) return
@@ -25,130 +139,277 @@ export default function CourseDetailPage() {
       }
     }
     load()
+
+    coursesApi.getProgress(id)
+      .then(p => {
+        setProgress(p)
+        setCompletedSections(new Set(p.completed_sections))
+      })
+      .catch(() => {})
   }, [id])
 
-  if (!course) {
-    return (
-      <div className="max-w-3xl mx-auto space-y-4">
-        <Skeleton className="h-8 w-32" />
-        <Skeleton className="h-48 w-full rounded-2xl" />
-        <Skeleton className="h-16 w-full rounded-2xl" />
-        <Skeleton className="h-16 w-full rounded-2xl" />
-        <Skeleton className="h-16 w-full rounded-2xl" />
-      </div>
-    )
+  const content = course?.content as CourseContent | undefined
+
+  const totalSections = content?.modules?.reduce((sum, m) => sum + (m.sections?.length || 0), 0) || 0
+  const completedCount = completedSections.size
+  const progressPercent = totalSections > 0 ? Math.round((completedCount / totalSections) * 100) : 0
+
+  const toggleSection = async (key: string) => {
+    if (!id) return
+    const next = new Set(completedSections)
+    const completed = !next.has(key)
+    if (completed) next.add(key)
+    else next.delete(key)
+    setCompletedSections(next)
+    coursesApi.updateProgress(id, key, completed).catch(() => {})
   }
 
-  const content = course.content as CourseContent | undefined
+  const handleExport = async () => {
+    if (!id) return
+    setExporting(true)
+    try {
+      const blob = await coursesApi.exportPdf(id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${course?.title || 'course'}.pdf`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      alert('Экспорт временно недоступен')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handlePublish = async () => {
+    if (!id) return
+    setPublishing(true)
+    try {
+      await communityApi.publish(id)
+      setPublished(true)
+    } catch {
+      alert('Не удалось опубликовать')
+    } finally {
+      setPublishing(false)
+    }
+  }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, ease: [0.32, 0.72, 0, 1] }}
-      className="max-w-3xl mx-auto"
-    >
-      <button
-        onClick={() => navigate(-1)}
-        className="flex items-center gap-2 text-sm text-stone-500 hover:text-stone-900 mb-6 transition-colors"
+    <div className="max-w-3xl mx-auto">
+      <PageFade
+        isLoading={!course}
+        skeleton={
+          <div className="space-y-4">
+            <Skeleton className="h-8 w-32" />
+            <Skeleton className="h-48 w-full rounded-2xl" />
+            <Skeleton className="h-16 w-full rounded-2xl" />
+            <Skeleton className="h-16 w-full rounded-2xl" />
+            <Skeleton className="h-16 w-full rounded-2xl" />
+          </div>
+        }
       >
-        <ArrowLeft size={16} strokeWidth={1.8} />
-        Назад
-      </button>
-
-      <div className="bg-white rounded-2xl border border-stone-200 p-8 mb-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-bold tracking-tight text-stone-900 leading-tight">
-              {course.title}
-            </h1>
-            <p className="mt-2 text-sm text-stone-500">Тема: {course.topic}</p>
-          </div>
-          <span className={`badge badge-${course.status} shrink-0`}>{course.status}</span>
-        </div>
-
-        {polling && (
-          <div className="flex items-center gap-3 mt-5 px-4 py-3 bg-accent/5 rounded-xl">
-            <span className="h-4 w-4 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
-            <span className="text-sm text-accent font-medium">Генерируется... обновление автоматически</span>
-          </div>
-        )}
-
-        {content?.description && (
-          <p className="mt-5 text-sm text-stone-600 leading-relaxed">{content.description}</p>
-        )}
-
-        {content?.learning_objectives && content.learning_objectives.length > 0 && (
-          <div className="mt-6">
-            <h3 className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-3">
-              Цели обучения
-            </h3>
-            <ul className="space-y-2">
-              {content.learning_objectives.map((obj, i) => (
-                <li key={i} className="flex gap-2 text-sm text-stone-600">
-                  <span className="text-accent mt-0.5 shrink-0">&mdash;</span>
-                  {obj}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-
-      {content?.modules?.map((mod, mi) => (
-        <div key={mi} className="bg-white rounded-2xl border border-stone-200 mb-3 overflow-hidden">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.32, 0.72, 0, 1] }}
+        >
           <button
-            onClick={() => setExpanded(e => ({ ...e, [mi]: !e[mi] }))}
-            className="w-full flex items-center justify-between px-6 py-5 text-left hover:bg-stone-50/50 transition-colors"
+            onClick={() => navigate(-1)}
+            className="flex items-center gap-2 text-sm text-stone-500 hover:text-stone-900 dark:hover:text-stone-200 mb-6 transition-colors"
           >
-            <div className="min-w-0 mr-4">
-              <h3 className="font-semibold text-stone-900 text-sm">
-                <span className="text-stone-400 font-normal mr-2">{String(mi + 1).padStart(2, '0')}</span>
-                {mod.title}
-              </h3>
-              {mod.description && (
-                <p className="text-xs text-stone-400 mt-1 truncate">{mod.description}</p>
-              )}
-            </div>
-            {expanded[mi]
-              ? <ChevronDown size={16} className="text-stone-400 shrink-0" />
-              : <ChevronRight size={16} className="text-stone-400 shrink-0" />}
+            <ArrowLeft size={16} strokeWidth={1.8} />
+            Назад
           </button>
 
-          {expanded[mi] && mod.sections?.map((sec, si) => (
-            <div key={si} className="px-6 py-5 border-t border-stone-100">
-              <h4 className="font-semibold text-stone-800 text-sm mb-3">{sec.title}</h4>
-              <p className="text-sm text-stone-600 leading-relaxed whitespace-pre-wrap">{sec.content}</p>
-              {sec.key_points?.length > 0 && (
-                <div className="mt-4">
-                  <p className="text-xs font-medium text-stone-400 uppercase tracking-wider mb-2">
-                    Ключевые тезисы
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {sec.key_points.map((kp, ki) => (
-                      <span
-                        key={ki}
-                        className="px-2.5 py-1 text-xs text-accent bg-accent/10 rounded-md"
-                      >
-                        {kp}
-                      </span>
-                    ))}
-                  </div>
+          <div className="bg-white dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 p-8 mb-4">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h1 className="text-2xl font-bold tracking-tight text-stone-900 dark:text-stone-100 leading-tight">
+                  {course?.title}
+                </h1>
+                <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">Тема: {course?.topic}</p>
+              </div>
+              <span className={`badge badge-${course?.status} shrink-0`}>{course?.status}</span>
+            </div>
+
+            {/* Action buttons */}
+            {course?.status === 'ready' && (
+              <div className="flex flex-wrap gap-2 mt-5">
+                <button
+                  onClick={handleExport}
+                  disabled={exporting}
+                  className="flex items-center gap-2 px-4 py-2 text-xs font-medium text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-700 rounded-xl hover:bg-stone-200 dark:hover:bg-stone-600 active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  <Download size={14} />
+                  {exporting ? 'Экспорт...' : 'Экспорт PDF'}
+                </button>
+                <button
+                  onClick={handlePublish}
+                  disabled={publishing || published}
+                  className="flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-accent rounded-xl hover:bg-accent-hover active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  {published ? <><Check size={14} /> Опубликовано</> : <><Share2 size={14} /> {publishing ? 'Публикация...' : 'Опубликовать'}</>}
+                </button>
+              </div>
+            )}
+
+            {/* Progress bar */}
+            {course?.status === 'ready' && totalSections > 0 && (
+              <div className="mt-5">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                    Прогресс: {completedCount} из {totalSections} разделов
+                  </span>
+                  <span className="text-xs font-bold text-accent">{progressPercent}%</span>
                 </div>
-              )}
+                <div className="h-2 bg-stone-100 dark:bg-stone-700 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-accent rounded-full transition-all duration-500"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {polling && (
+              <div className="mt-5 px-5 py-4 bg-accent/5 rounded-xl">
+                <div className="flex items-center gap-2 mb-4">
+                  <span className="h-4 w-4 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
+                  <span className="text-sm text-accent font-medium">
+                    {course?.generation_step_name
+                      ? `${course.generation_step_name}...`
+                      : 'Генерируется...'}
+                  </span>
+                </div>
+                <DetailPipeline currentStep={course?.generation_step} />
+              </div>
+            )}
+
+            {content?.description && (
+              <p className="mt-5 text-sm text-stone-600 dark:text-stone-300 leading-relaxed">{content.description}</p>
+            )}
+
+            {content?.learning_objectives && content.learning_objectives.length > 0 && (
+              <div className="mt-6">
+                <h3 className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-3">
+                  Цели обучения
+                </h3>
+                <ul className="space-y-2">
+                  {content.learning_objectives.map((obj, i) => (
+                    <li key={i} className="flex gap-2 text-sm text-stone-600 dark:text-stone-300">
+                      <span className="text-accent mt-0.5 shrink-0">&mdash;</span>
+                      {obj}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {content?.modules?.map((mod, mi) => (
+            <div key={mi} className="bg-white dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 mb-3 overflow-hidden">
+              <button
+                onClick={() => setExpanded(e => ({ ...e, [mi]: !e[mi] }))}
+                className="w-full flex items-center justify-between px-6 py-5 text-left hover:bg-stone-50/50 dark:hover:bg-stone-700/30 transition-colors"
+              >
+                <div className="min-w-0 mr-4">
+                  <h3 className="font-semibold text-stone-900 dark:text-stone-100 text-sm">
+                    <span className="text-stone-400 font-normal mr-2">{String(mi + 1).padStart(2, '0')}</span>
+                    {mod.title}
+                  </h3>
+                  {mod.description && (
+                    <p className="text-xs text-stone-400 mt-1 truncate">{mod.description}</p>
+                  )}
+                </div>
+                {expanded[mi]
+                  ? <ChevronDown size={16} className="text-stone-400 shrink-0" />
+                  : <ChevronRight size={16} className="text-stone-400 shrink-0" />}
+              </button>
+
+              <AnimatePresence>
+                {expanded[mi] && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.25, ease: [0.32, 0.72, 0, 1] }}
+                    className="overflow-hidden"
+                  >
+                    {mod.sections?.map((sec, si) => {
+                      const sectionKey = `${mi}-${si}`
+                      const isDone = completedSections.has(sectionKey)
+                      return (
+                        <div key={si} className="px-6 py-5 border-t border-stone-100 dark:border-stone-700">
+                          <div className="flex items-start justify-between gap-3 mb-3">
+                            <h4 className="font-semibold text-stone-800 dark:text-stone-200 text-sm">{sec.title}</h4>
+                            <button
+                              onClick={() => toggleSection(sectionKey)}
+                              className={`shrink-0 p-1 rounded-lg transition-colors ${
+                                isDone
+                                  ? 'text-accent bg-accent/10'
+                                  : 'text-stone-300 hover:text-accent hover:bg-accent/5 dark:text-stone-600'
+                              }`}
+                              title={isDone ? 'Отметить как непрочитанное' : 'Отметить как прочитанное'}
+                            >
+                              <CheckCircle size={18} />
+                            </button>
+                          </div>
+
+                          {/* Markdown content */}
+                          <div className="prose prose-sm prose-stone dark:prose-invert max-w-none
+                            prose-headings:font-semibold prose-headings:tracking-tight
+                            prose-h2:text-base prose-h2:mt-6 prose-h2:mb-3
+                            prose-h3:text-sm prose-h3:mt-4 prose-h3:mb-2
+                            prose-p:text-sm prose-p:leading-relaxed prose-p:text-stone-600 dark:prose-p:text-stone-300
+                            prose-li:text-sm prose-li:text-stone-600 dark:prose-li:text-stone-300
+                            prose-strong:text-stone-800 dark:prose-strong:text-stone-200
+                            prose-code:text-xs prose-code:bg-stone-100 dark:prose-code:bg-stone-700 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded
+                            prose-pre:bg-stone-50 dark:prose-pre:bg-stone-900 prose-pre:rounded-xl prose-pre:text-xs
+                          ">
+                            <ReactMarkdown>{sec.content}</ReactMarkdown>
+                          </div>
+
+                          {/* Key points */}
+                          {sec.key_points?.length > 0 && (
+                            <div className="mt-4">
+                              <p className="text-xs font-medium text-stone-400 uppercase tracking-wider mb-2">
+                                Ключевые тезисы
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {sec.key_points.map((kp, ki) => (
+                                  <span
+                                    key={ki}
+                                    className="px-2.5 py-1 text-xs text-accent bg-accent/10 rounded-md"
+                                  >
+                                    {kp}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Quiz */}
+                          <QuizSection quiz={sec.quiz || []} />
+                        </div>
+                      )
+                    })}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           ))}
-        </div>
-      ))}
 
-      {content?.conclusion && (
-        <div className="bg-white rounded-2xl border border-stone-200 p-6 mt-1">
-          <h3 className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-3">
-            Заключение
-          </h3>
-          <p className="text-sm text-stone-600 leading-relaxed">{content.conclusion}</p>
-        </div>
-      )}
-    </motion.div>
+          {content?.conclusion && (
+            <div className="bg-white dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 p-6 mt-1">
+              <h3 className="text-xs font-semibold text-stone-400 uppercase tracking-wider mb-3">
+                Заключение
+              </h3>
+              <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">{content.conclusion}</p>
+            </div>
+          )}
+        </motion.div>
+      </PageFade>
+    </div>
   )
 }

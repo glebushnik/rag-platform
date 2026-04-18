@@ -53,12 +53,16 @@ services:
       EMBEDDING_SERVICE_URL: http://embedding-service:8003
       RETRIEVAL_SERVICE_URL: http://retrieval-service:8004
       COURSE_BUILDER_SERVICE_URL: http://course-builder-service:8005
+      EMAIL_SERVICE_URL: http://email-service:8006
+      NOTIFICATIONS_SERVICE_URL: http://notifications-service:8007
       JWT_SECRET: ${JWT_SECRET:-supersecretkey32charsminimumhereXX}
     depends_on:
       - auth-service
       - ingestion-service
       - retrieval-service
       - course-builder-service
+      - email-service
+      - notifications-service
 
   ingestion-service:
     build: ./ingestion-service
@@ -120,6 +124,9 @@ services:
     build: ./course-builder-service
     ports:
       - "8005:8005"
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
     environment:
       DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
       RETRIEVAL_SERVICE_URL: http://retrieval-service:8004
@@ -131,6 +138,46 @@ services:
         condition: service_healthy
       retrieval-service:
         condition: service_started
+
+  email-service:
+    build: ./email-service
+    ports:
+      - "8006:8006"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
+      REDIS_URL: redis://redis:6379/0
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      SMTP_USE_TLS: "false"
+      MAIL_FROM: noreply@growinai.local
+      MAIL_FROM_NAME: GrowinAI
+      FRONTEND_URL: http://localhost:3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
+
+  notifications-service:
+    build: ./notifications-service
+    ports:
+      - "8007:8007"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    ports:
+      - "1025:1025"
+      - "8025:8025"
 
   frontend:
     build: ./frontend
