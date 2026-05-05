@@ -7,6 +7,7 @@ import DashboardPage from './pages/DashboardPage'
 import SourcesPage from './pages/SourcesPage'
 import CoursesPage from './pages/CoursesPage'
 import CourseDetailPage from './pages/CourseDetailPage'
+import QuizPage from './pages/QuizPage'
 import CommunityPage from './pages/CommunityPage'
 import AdminPage from './pages/AdminPage'
 import ProfilePage from './pages/ProfilePage'
@@ -28,6 +29,7 @@ export default function App() {
           <Route path="sources" element={<SourcesPage />} />
           <Route path="courses" element={<CoursesPage />} />
           <Route path="courses/:id" element={<CourseDetailPage />} />
+          <Route path="courses/:id/quiz" element={<QuizPage />} />
           <Route path="community" element={<CommunityPage />} />
           <Route path="analytics" element={<AnalyticsPage />} />
           <Route path="profile" element={<ProfilePage />} />

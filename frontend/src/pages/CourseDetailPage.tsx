@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, ChevronDown, ChevronRight, Download, Share2, Check,
-  BookOpen, CheckCircle, HelpCircle, Eye, EyeOff,
+  CheckCircle, HelpCircle, Trophy,
   Search, FileText, List, BookMarked, PenTool,
 } from 'lucide-react'
 import { coursesApi, Course, CourseContent, CourseProgress, QuizItem } from '../api/courses'
@@ -11,105 +11,272 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Skeleton, PageFade } from '../components/Skeleton'
 import ReactMarkdown from 'react-markdown'
 
+const OPTION_LETTERS = ['A', 'B', 'C', 'D']
+
 function QuizSection({ quiz }: { quiz: QuizItem[] }) {
+  const [selected, setSelected] = useState<Record<number, number>>({})
   const [revealed, setRevealed] = useState<Set<number>>(new Set())
 
   if (!quiz || quiz.length === 0) return null
 
-  const toggle = (i: number) => {
-    const next = new Set(revealed)
-    if (next.has(i)) next.delete(i)
-    else next.add(i)
-    setRevealed(next)
+  const isMCQ = quiz.some(q => q.options && q.options.length > 0)
+
+  const handleSelect = (qi: number, optIdx: number) => {
+    if (revealed.has(qi)) return
+    setSelected(s => ({ ...s, [qi]: optIdx }))
+    setRevealed(r => new Set([...r, qi]))
+  }
+
+  if (!isMCQ) {
+    // Legacy Q&A format
+    return (
+      <div className="mt-5 p-4 bg-indigo-50/60 dark:bg-indigo-900/10 rounded-xl border border-indigo-100 dark:border-indigo-800/30">
+        <div className="flex items-center gap-2 mb-3">
+          <HelpCircle size={14} className="text-accent" />
+          <span className="text-xs font-semibold text-accent uppercase tracking-wider">Проверь себя</span>
+        </div>
+        <div className="space-y-2">
+          {quiz.map((q, i) => (
+            <div key={i} className="bg-white dark:bg-stone-800 rounded-lg p-3 border border-stone-100 dark:border-stone-700">
+              <p className="text-sm font-medium text-stone-800 dark:text-stone-200">
+                <span className="text-accent mr-1.5">{i + 1}.</span>{q.question}
+              </p>
+              {q.answer && (
+                <p className="mt-2 pt-2 border-t border-stone-100 text-sm text-stone-500 leading-relaxed">{q.answer}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
   }
 
   return (
-    <div className="mt-5 p-4 bg-indigo-50/60 dark:bg-indigo-900/10 rounded-xl border border-indigo-100 dark:border-indigo-800/30">
-      <div className="flex items-center gap-2 mb-3">
+    <div className="mt-5 rounded-xl border border-indigo-100 dark:border-indigo-800/30 overflow-hidden">
+      <div className="flex items-center gap-2 px-4 py-3 bg-indigo-50/60 dark:bg-indigo-900/10 border-b border-indigo-100 dark:border-indigo-800/30">
         <HelpCircle size={14} className="text-accent" />
-        <span className="text-xs font-semibold text-accent uppercase tracking-wider">
-          Проверь себя
-        </span>
+        <span className="text-xs font-semibold text-accent uppercase tracking-wider">Мини-тест</span>
+        <span className="ml-auto text-xs text-stone-400">{quiz.length} вопросов</span>
       </div>
-      <div className="space-y-3">
-        {quiz.map((q, i) => (
-          <div
-            key={i}
-            className="bg-white dark:bg-stone-800 rounded-lg p-3 border border-stone-100 dark:border-stone-700"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <p className="text-sm text-stone-800 dark:text-stone-200 font-medium leading-relaxed">
-                <span className="text-accent mr-1.5">{i + 1}.</span>
+      <div className="divide-y divide-stone-100 dark:divide-stone-700">
+        {quiz.map((q, qi) => {
+          const isRevealed = revealed.has(qi)
+          const userAnswer = selected[qi]
+          const correct = q.correct ?? 0
+          return (
+            <div key={qi} className="p-4 bg-white dark:bg-stone-800">
+              <p className="text-sm font-medium text-stone-800 dark:text-stone-200 mb-3 leading-relaxed">
+                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-accent/10 text-accent text-[11px] font-bold mr-2 shrink-0">{qi + 1}</span>
                 {q.question}
               </p>
-              <button
-                onClick={() => toggle(i)}
-                className="shrink-0 p-1.5 rounded-lg text-stone-400 hover:text-accent hover:bg-accent/5 transition-colors"
-                title={revealed.has(i) ? 'Скрыть ответ' : 'Показать ответ'}
-              >
-                {revealed.has(i) ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
+              <div className="grid grid-cols-1 gap-1.5">
+                {(q.options || []).map((opt, oi) => {
+                  const isCorrect = oi === correct
+                  const isSelected = userAnswer === oi
+                  let cls = 'flex items-center gap-2.5 px-3 py-2 rounded-lg border text-sm transition-all cursor-pointer '
+                  if (!isRevealed) {
+                    cls += 'border-stone-200 dark:border-stone-600 hover:border-accent/40 hover:bg-accent/5'
+                  } else if (isCorrect) {
+                    cls += 'border-emerald-300 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-800 dark:text-emerald-300'
+                  } else if (isSelected) {
+                    cls += 'border-red-300 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400'
+                  } else {
+                    cls += 'border-stone-100 dark:border-stone-700 text-stone-400 dark:text-stone-500'
+                  }
+                  return (
+                    <button key={oi} onClick={() => handleSelect(qi, oi)} className={cls}>
+                      <span className={`shrink-0 w-5 h-5 rounded-full border flex items-center justify-center text-[10px] font-bold ${
+                        isRevealed && isCorrect ? 'border-emerald-400 bg-emerald-400 text-white' :
+                        isRevealed && isSelected ? 'border-red-400 bg-red-400 text-white' :
+                        'border-stone-300 dark:border-stone-600 text-stone-400'
+                      }`}>
+                        {OPTION_LETTERS[oi]}
+                      </span>
+                      <span className="text-left">{opt}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <AnimatePresence>
+                {isRevealed && q.explanation && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="overflow-hidden"
+                  >
+                    <p className="mt-3 text-xs text-stone-500 dark:text-stone-400 leading-relaxed bg-stone-50 dark:bg-stone-900/40 rounded-lg px-3 py-2">
+                      💡 {q.explanation}
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-            <AnimatePresence>
-              {revealed.has(i) && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="overflow-hidden"
-                >
-                  <p className="mt-2 pt-2 border-t border-stone-100 dark:border-stone-700 text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-                    {q.answer}
-                  </p>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
 }
 
 const DETAIL_STEPS = [
-  { step: 1, label: 'Поиск материалов', icon: Search },
-  { step: 2, label: 'Анализ и суммаризация', icon: FileText },
+  { step: 1, label: 'Анализ темы', icon: Search },
+  { step: 2, label: 'Анализ материалов', icon: FileText },
   { step: 3, label: 'Составление плана', icon: List },
   { step: 4, label: 'Подбор материалов', icon: BookMarked },
   { step: 5, label: 'Написание уроков', icon: PenTool },
 ]
 
-function DetailPipeline({ currentStep }: { currentStep: number | null | undefined }) {
-  const step = currentStep || 0
+const STEP_PHRASES: Record<number, string[]> = {
+  1: [
+    'Анализирую тему и определяю контекст',
+    'Изучаю область знаний',
+    'Определяю целевую аудиторию курса',
+    'Формирую стратегию подачи материала',
+    'Ищу релевантные фрагменты в источниках',
+    'Просматриваю загруженные документы',
+    'Выявляю ключевые концепции темы',
+    'Оцениваю глубину охвата темы',
+  ],
+  2: [
+    'Суммаризирую учебные материалы',
+    'Выделяю главные идеи из источников',
+    'Структурирую собранные знания',
+    'Синтезирую информацию для курса',
+    'Составляю детальный конспект',
+    'Анализирую взаимосвязи между концепциями',
+    'Отсеиваю лишнее, оставляю главное',
+  ],
+  3: [
+    'Проектирую структуру курса',
+    'Выстраиваю логику изложения материала',
+    'Формирую 10 ключевых тем',
+    'Определяю прогрессию знаний',
+    'Балансирую теорию и практику',
+    'Придумываю названия разделов',
+    'Выстраиваю порядок изучения',
+  ],
+  4: [
+    'Подбираю материалы для каждой темы',
+    'Ищу релевантные примеры',
+    'Собираю контекст для каждого урока',
+    'Формирую базу знаний для генерации',
+    'Систематизирую источники по разделам',
+    'Проверяю полноту охвата каждой темы',
+  ],
+  5: [
+    'Пишу первый урок',
+    'Генерирую учебный контент',
+    'Создаю вопросы для самопроверки',
+    'Формирую ключевые тезисы раздела',
+    'Обогащаю материал примерами',
+    'Пишу практические задания',
+    'Добавляю проверочные вопросы',
+    'Прорабатываю детали урока',
+    'Ещё немного — курс почти готов',
+    'Собираю финальную версию',
+  ],
+}
+
+function GeneratingView({ step, stepName }: { step?: number | null; stepName?: string | null }) {
+  const currentStep = step || 1
+  const phrases = STEP_PHRASES[currentStep] || STEP_PHRASES[1]
+  const [phraseIdx, setPhraseIdx] = useState(0)
+
+  useEffect(() => {
+    setPhraseIdx(0)
+  }, [currentStep])
+
+  useEffect(() => {
+    const t = setInterval(() => setPhraseIdx(i => (i + 1) % phrases.length), 2800)
+    return () => clearInterval(t)
+  }, [phrases.length])
+
+  const progressPct = Math.round((currentStep / 5) * 100)
+
   return (
-    <div className="space-y-2">
-      {DETAIL_STEPS.map((ps) => {
-        const Icon = ps.icon
-        const isDone = step > ps.step
-        const isActive = step === ps.step
-        return (
-          <div key={ps.step} className="flex items-center gap-3">
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-all duration-500 ${
-              isDone
-                ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600'
-                : isActive
-                  ? 'bg-accent/15 text-accent'
-                  : 'bg-stone-100 dark:bg-stone-700 text-stone-300 dark:text-stone-500'
-            }`}>
-              {isDone ? <Check size={12} strokeWidth={2.5} /> : <Icon size={12} />}
-            </div>
-            <span className={`text-xs font-medium transition-colors ${
-              isDone ? 'text-emerald-600' : isActive ? 'text-accent' : 'text-stone-300 dark:text-stone-500'
-            }`}>
-              {ps.label}
-            </span>
-            {isActive && (
-              <span className="h-3 w-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
-            )}
+    <div className="rounded-2xl overflow-hidden border border-stone-200 dark:border-stone-700 bg-black relative">
+      {/* Video background */}
+      <video
+        src="/content.mp4"
+        autoPlay
+        loop
+        muted
+        playsInline
+        className="w-full object-cover"
+        style={{ maxHeight: '340px', display: 'block' }}
+      />
+
+      {/* Overlay */}
+      <div
+        className="absolute inset-0 flex flex-col justify-end"
+        style={{
+          background: 'linear-gradient(to top, rgba(10,10,16,0.88) 0%, rgba(10,10,16,0.35) 55%, transparent 100%)',
+        }}
+      >
+        <div className="px-6 pb-5 pt-10">
+          {/* Step icons row */}
+          <div className="flex items-center gap-1 mb-4">
+            {DETAIL_STEPS.map((ps) => {
+              const isDone = currentStep > ps.step
+              const isActive = currentStep === ps.step
+              const Icon = ps.icon
+              return (
+                <div key={ps.step} className="flex-1 flex flex-col items-center gap-1">
+                  <div className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all duration-500 ${
+                    isDone
+                      ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/40'
+                      : isActive
+                        ? 'bg-white/15 text-white ring-1 ring-white/40'
+                        : 'bg-white/6 text-white/30'
+                  }`}>
+                    {isDone ? <Check size={12} strokeWidth={2.5} /> : <Icon size={12} />}
+                  </div>
+                  <span className={`text-[9px] font-medium text-center leading-tight hidden sm:block transition-colors ${
+                    isDone ? 'text-emerald-400' : isActive ? 'text-white/80' : 'text-white/25'
+                  }`}>
+                    {ps.label}
+                  </span>
+                </div>
+              )
+            })}
           </div>
-        )
-      })}
+
+          {/* Progress bar */}
+          <div className="mb-3">
+            <div className="flex justify-between items-center mb-1.5">
+              <span className="text-xs font-medium text-white/80">
+                {stepName || DETAIL_STEPS[currentStep - 1]?.label}
+              </span>
+              <span className="text-xs text-white/40">шаг {currentStep} из 5</span>
+            </div>
+            <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-white/70 rounded-full transition-all duration-700 ease-out"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Rotating phrase */}
+          <div className="h-6 flex items-center overflow-hidden">
+            <AnimatePresence mode="wait">
+              <motion.p
+                key={`${currentStep}-${phraseIdx}`}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.3, ease: 'easeOut' }}
+                className="text-xs text-white/50"
+              >
+                {phrases[phraseIdx]}
+                <span className="animate-pulse">…</span>
+              </motion.p>
+            </AnimatePresence>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }
@@ -237,6 +404,13 @@ export default function CourseDetailPage() {
             {course?.status === 'ready' && (
               <div className="flex flex-wrap gap-2 mt-5">
                 <button
+                  onClick={() => navigate(`/courses/${id}/quiz`)}
+                  className="flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-accent rounded-xl hover:bg-accent-hover active:scale-[0.98] transition-all"
+                >
+                  <Trophy size={14} />
+                  Пройти тест (50 вопросов)
+                </button>
+                <button
                   onClick={handleExport}
                   disabled={exporting}
                   className="flex items-center gap-2 px-4 py-2 text-xs font-medium text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-700 rounded-xl hover:bg-stone-200 dark:hover:bg-stone-600 active:scale-[0.98] transition-all disabled:opacity-50"
@@ -247,7 +421,7 @@ export default function CourseDetailPage() {
                 <button
                   onClick={handlePublish}
                   disabled={publishing || published}
-                  className="flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-accent rounded-xl hover:bg-accent-hover active:scale-[0.98] transition-all disabled:opacity-50"
+                  className="flex items-center gap-2 px-4 py-2 text-xs font-medium text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-700 rounded-xl hover:bg-stone-200 dark:hover:bg-stone-600 active:scale-[0.98] transition-all disabled:opacity-50"
                 >
                   {published ? <><Check size={14} /> Опубликовано</> : <><Share2 size={14} /> {publishing ? 'Публикация...' : 'Опубликовать'}</>}
                 </button>
@@ -273,16 +447,11 @@ export default function CourseDetailPage() {
             )}
 
             {polling && (
-              <div className="mt-5 px-5 py-4 bg-accent/5 rounded-xl">
-                <div className="flex items-center gap-2 mb-4">
-                  <span className="h-4 w-4 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
-                  <span className="text-sm text-accent font-medium">
-                    {course?.generation_step_name
-                      ? `${course.generation_step_name}...`
-                      : 'Генерируется...'}
-                  </span>
-                </div>
-                <DetailPipeline currentStep={course?.generation_step} />
+              <div className="mt-5">
+                <GeneratingView
+                  step={course?.generation_step}
+                  stepName={course?.generation_step_name}
+                />
               </div>
             )}
 

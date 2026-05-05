@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     yandex_folder_id: str = ""
     yandex_llm_model: str = "deepseek-v32/latest"
     yandex_api_base: str = "https://ai.api.cloud.yandex.net/v1"
+    # OpenRouter
+    openrouter_api_key: str = ""
+    openrouter_api_base: str = "https://openrouter.ai/api/v1"
 
     class Config:
         env_file = ".env"

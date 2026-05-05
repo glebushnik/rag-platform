@@ -2,12 +2,101 @@ import { useEffect, useState, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Plus, Trash2, BookOpen, ArrowRight, X, Search, Wrench, GraduationCap, Zap,
-  Star, FileText, Brain, List, BookMarked, PenTool, Check,
+  Star, FileText, Brain, List, BookMarked, PenTool, Check, AlertTriangle,
 } from 'lucide-react'
 import { coursesApi, Course, Direction, Tone } from '../api/courses'
 import { sourcesApi, Source } from '../api/sources'
 import { motion, AnimatePresence } from 'framer-motion'
 import { CardSkeleton, PageFade } from '../components/Skeleton'
+
+function ConfirmDeleteModal({
+  course,
+  onConfirm,
+  onCancel,
+}: {
+  course: Course
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  return (
+    <AnimatePresence>
+      <motion.div
+        key="backdrop"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
+        className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        style={{ background: 'rgba(15, 15, 20, 0.35)', backdropFilter: 'blur(6px)' }}
+        onClick={onCancel}
+      >
+        <motion.div
+          key="modal"
+          initial={{ opacity: 0, scale: 0.93, y: 16 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.93, y: 16 }}
+          transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
+          onClick={e => e.stopPropagation()}
+          className="w-full max-w-sm rounded-2xl p-6"
+          style={{
+            background: 'rgba(255,255,255,0.72)',
+            backdropFilter: 'blur(24px) saturate(180%)',
+            WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+            border: '1px solid rgba(255,255,255,0.5)',
+            boxShadow: '0 20px 60px rgba(108,127,216,0.15), 0 1px 0 rgba(255,255,255,0.9) inset',
+          }}
+        >
+          {/* Icon */}
+          <div className="flex justify-center mb-5">
+            <div className="w-14 h-14 rounded-2xl flex items-center justify-center"
+              style={{ background: 'rgba(239,68,68,0.1)' }}>
+              <AlertTriangle size={26} className="text-red-500" strokeWidth={1.8} />
+            </div>
+          </div>
+
+          {/* Text */}
+          <h2 className="text-base font-bold text-center text-stone-900 mb-2 tracking-tight">
+            Удалить курс?
+          </h2>
+          <p className="text-sm text-center text-stone-500 leading-relaxed mb-1">
+            Курс будет удалён безвозвратно:
+          </p>
+          <p className="text-sm text-center font-semibold text-stone-800 mb-6 line-clamp-2 px-2">
+            «{course.title}»
+          </p>
+
+          {/* Buttons */}
+          <div className="flex gap-2.5">
+            <button
+              onClick={onCancel}
+              className="flex-1 py-2.5 rounded-xl text-sm font-medium text-stone-600 transition-all"
+              style={{
+                background: 'rgba(120,113,108,0.08)',
+                border: '1px solid rgba(120,113,108,0.15)',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.background = 'rgba(120,113,108,0.14)')}
+              onMouseLeave={e => (e.currentTarget.style.background = 'rgba(120,113,108,0.08)')}
+            >
+              Отмена
+            </button>
+            <button
+              onClick={onConfirm}
+              className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white transition-all active:scale-[0.97]"
+              style={{
+                background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
+                boxShadow: '0 4px 14px rgba(239,68,68,0.35)',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.boxShadow = '0 6px 20px rgba(239,68,68,0.45)')}
+              onMouseLeave={e => (e.currentTarget.style.boxShadow = '0 4px 14px rgba(239,68,68,0.35)')}
+            >
+              Удалить
+            </button>
+          </div>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  )
+}
 
 const DIRECTION_ICONS: Record<string, any> = {
   'general': BookOpen,
@@ -223,6 +312,7 @@ export default function CoursesPage() {
   const [selectedTone, setSelectedTone] = useState('normal')
   const [creating, setCreating] = useState(false)
   const [favorites, setFavorites] = useState<Set<string>>(new Set())
+  const [courseToDelete, setCourseToDelete] = useState<Course | null>(null)
   const [showFavOnly, setShowFavOnly] = useState(false)
 
   const load = useCallback(async () => {
@@ -266,8 +356,9 @@ export default function CoursesPage() {
     setSelectedSources(s => s.includes(id) ? s.filter(x => x !== id) : [...s, id])
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Удалить курс?')) return
-    await coursesApi.delete(id); await load()
+    await coursesApi.delete(id)
+    setCourseToDelete(null)
+    await load()
   }
 
   const handleToggleFavorite = async (courseId: string) => {
@@ -498,13 +589,21 @@ export default function CoursesPage() {
                 course={c}
                 isFavorite={favorites.has(c.id)}
                 onToggleFavorite={() => handleToggleFavorite(c.id)}
-                onDelete={() => handleDelete(c.id)}
+                onDelete={() => setCourseToDelete(c)}
                 index={i}
               />
             ))}
           </div>
         )}
       </PageFade>
+
+      {courseToDelete && (
+        <ConfirmDeleteModal
+          course={courseToDelete}
+          onConfirm={() => handleDelete(courseToDelete.id)}
+          onCancel={() => setCourseToDelete(null)}
+        />
+      )}
     </div>
   )
 }

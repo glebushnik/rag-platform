@@ -4,7 +4,16 @@
 Step 1 (summarize)  — сжатие чанков в конспект
 Step 2 (outline)    — генерация 10 частей курса (plain text, без JSON)
 Step 3 (lesson)     — генерация Markdown-контента + Quiz для каждой части (параллельно)
+
+Поддерживаемые LLM-провайдеры:
+  - yandex    : Yandex Cloud AI Studio (Responses API)
+  - openrouter: OpenRouter (OpenAI-compatible Chat Completions API)
+
+Конфигурация провайдера и модели для каждого шага хранится в БД (таблицы
+llm_providers, llm_step_configs) и настраивается через /admin/llm-providers.
+Если в БД нет активного провайдера — используются переменные окружения (Yandex).
 """
+import dataclasses
 import json
 import logging
 import re
@@ -16,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from .config import settings
 from .prompts import (
     DIRECTION_CONFIGS, DEFAULT_DIRECTION, PARTS_COUNT,
+    CLASSIFY_SYSTEM, CLASSIFY_USER,
     SUMMARIZE_SYSTEM, SUMMARIZE_USER,
     OUTLINE_SYSTEM, OUTLINE_USER,
     LESSON_SYSTEM, LESSON_USER,
@@ -27,9 +37,73 @@ MAX_SECTION_WORKERS = 1
 LLM_MAX_RETRIES = 5
 
 
-# ── Yandex AI Studio Responses API call ──────────────────────────────────────
+# ── Provider config dataclass ─────────────────────────────────────────────────
 
-def _normalize_api_base(raw_base: str) -> str:
+@dataclasses.dataclass
+class LLMProviderConfig:
+    provider: str       # 'yandex' | 'openrouter'
+    api_key: str
+    api_base: str
+    model: str
+    folder_id: str = ""  # Yandex-specific
+
+
+def _get_default_config() -> LLMProviderConfig:
+    """Fallback: Yandex из переменных окружения."""
+    return LLMProviderConfig(
+        provider="yandex",
+        api_key=settings.yandex_api_key,
+        api_base=_normalize_yandex_base(settings.yandex_api_base),
+        model=settings.yandex_llm_model,
+        folder_id=settings.yandex_folder_id,
+    )
+
+
+def _load_step_config(db_url: Optional[str], step_key: str) -> Optional[LLMProviderConfig]:
+    """
+    Загружает конфигурацию провайдера+модели для конкретного шага из БД.
+    Возвращает None, если записи нет или провайдер не включён / без ключа.
+    """
+    if not db_url:
+        return None
+    try:
+        import psycopg2
+        sync_url = db_url.replace("postgresql+asyncpg://", "postgresql://")
+        conn = psycopg2.connect(sync_url)
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT p.id, p.api_key, p.api_base, p.extra_config, s.model
+            FROM llm_step_configs s
+            JOIN llm_providers p ON p.id = s.provider_id
+            WHERE s.step_name = %s AND p.enabled = TRUE AND p.api_key <> ''
+            """,
+            (step_key,),
+        )
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if row:
+            provider_id, api_key, api_base, extra_config, model = row
+            folder_id = ""
+            if isinstance(extra_config, dict):
+                folder_id = extra_config.get("folder_id", "")
+            return LLMProviderConfig(
+                provider=provider_id,
+                api_key=api_key,
+                api_base=api_base or "",
+                model=model,
+                folder_id=folder_id,
+            )
+        return None
+    except Exception as e:
+        logger.warning(f"_load_step_config({step_key}): {e}")
+        return None
+
+
+# ── Response parsers (shared between providers) ───────────────────────────────
+
+def _normalize_yandex_base(raw_base: str) -> str:
     base = (raw_base or "").rstrip("/")
     if not base:
         return "https://ai.api.cloud.yandex.net/v1"
@@ -86,6 +160,207 @@ def _extract_usage(data: dict) -> tuple[Optional[int], Optional[int]]:
     return prompt_tokens, completion_tokens
 
 
+# ── Yandex AI Studio call ─────────────────────────────────────────────────────
+
+def _call_yandex(
+    cfg: LLMProviderConfig,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    step_name: str,
+) -> tuple[str, Optional[int], Optional[int]]:
+    """Вызов Yandex AI Studio Responses API. Возвращает (text, prompt_tok, completion_tok)."""
+    import requests as req_lib
+
+    api_base = _normalize_yandex_base(cfg.api_base)
+    folder_id = cfg.folder_id
+    model_name = cfg.model
+    model_uri = f"gpt://{folder_id}/{model_name}" if folder_id else model_name
+    url = f"{api_base}/responses"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Api-Key {cfg.api_key}",
+        "Connection": "close",
+    }
+    if folder_id:
+        headers["OpenAI-Project"] = folder_id
+        headers["x-folder-id"] = folder_id
+
+    logger.info(f"[{step_name}] Yandex call: url={url} model={model_uri}")
+
+    current_max_tokens = max_tokens
+    payload = {
+        "model": model_uri,
+        "instructions": system_prompt,
+        "input": user_prompt,
+        "temperature": temperature,
+        "max_output_tokens": current_max_tokens,
+    }
+
+    response_text = None
+    tokens_prompt = tokens_completion = None
+    error = None
+
+    for attempt in range(1, LLM_MAX_RETRIES + 1):
+        attempt_start = time.time()
+        try:
+            session = req_lib.Session()
+            resp = session.post(url, headers=headers, json=payload, timeout=300)
+            session.close()
+            logger.info(
+                f"[{step_name}]   HTTP {resp.status_code} attempt {attempt}/{LLM_MAX_RETRIES} "
+                f"({time.time()-attempt_start:.1f}s)"
+            )
+
+            if resp.status_code == 200:
+                data = resp.json()
+                status = data.get("status", "")
+                if status == "incomplete":
+                    reason = data.get("incomplete_details", {}).get("reason", "unknown")
+                    logger.warning(f"[{step_name}]   incomplete response, reason={reason}")
+                    try:
+                        response_text = _extract_response_text(data)
+                        tokens_prompt, tokens_completion = _extract_usage(data)
+                        if response_text:
+                            error = None
+                            break
+                    except ValueError:
+                        pass
+                    if attempt < LLM_MAX_RETRIES:
+                        current_max_tokens += 2000
+                        payload["max_output_tokens"] = current_max_tokens
+                        time.sleep(2)
+                        continue
+                    error = f"Incomplete response with no output text (reason={reason})"
+                    break
+
+                response_text = _extract_response_text(data)
+                tokens_prompt, tokens_completion = _extract_usage(data)
+                logger.info(
+                    f"[{step_name}]   OK: {tokens_prompt}+{tokens_completion} tokens, "
+                    f"{len(response_text)} chars"
+                )
+                error = None
+                break
+
+            body_preview = resp.text[:1000]
+            error = f"HTTP {resp.status_code}: {body_preview}"
+            if (resp.status_code >= 500 or resp.status_code == 429) and attempt < LLM_MAX_RETRIES:
+                delay = attempt * 2
+                logger.warning(f"[{step_name}]   Retryable error, sleeping {delay}s")
+                time.sleep(delay)
+                continue
+            break
+
+        except req_lib.exceptions.RequestException as e:
+            try:
+                session.close()
+            except Exception:
+                pass
+            error = f"{type(e).__name__}: {e}"
+            if attempt < LLM_MAX_RETRIES:
+                delay = min(attempt * 5, 30)
+                logger.warning(f"[{step_name}]   Request failed: {error}, retrying in {delay}s")
+                time.sleep(delay)
+                continue
+            break
+
+    if error:
+        raise RuntimeError(f"Yandex LLM error ({step_name}): {error}")
+    return response_text, tokens_prompt, tokens_completion
+
+
+# ── OpenRouter call (OpenAI-compatible Chat Completions) ──────────────────────
+
+def _call_openrouter(
+    cfg: LLMProviderConfig,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    step_name: str,
+) -> tuple[str, Optional[int], Optional[int]]:
+    """Вызов OpenRouter API (OpenAI chat completions). Возвращает (text, prompt_tok, completion_tok)."""
+    import requests as req_lib
+
+    api_base = (cfg.api_base or "https://openrouter.ai/api/v1").rstrip("/")
+    url = f"{api_base}/chat/completions"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {cfg.api_key}",
+        "HTTP-Referer": "https://rag-platform.local",
+        "X-Title": "RAG Course Builder",
+    }
+    payload = {
+        "model": cfg.model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+
+    logger.info(f"[{step_name}] OpenRouter call: url={url} model={cfg.model}")
+
+    response_text = None
+    tokens_prompt = tokens_completion = None
+    error = None
+
+    for attempt in range(1, LLM_MAX_RETRIES + 1):
+        attempt_start = time.time()
+        try:
+            session = req_lib.Session()
+            resp = session.post(url, headers=headers, json=payload, timeout=300)
+            session.close()
+            logger.info(
+                f"[{step_name}]   HTTP {resp.status_code} attempt {attempt}/{LLM_MAX_RETRIES} "
+                f"({time.time()-attempt_start:.1f}s)"
+            )
+
+            if resp.status_code == 200:
+                data = resp.json()
+                response_text = _extract_response_text(data)
+                tokens_prompt, tokens_completion = _extract_usage(data)
+                logger.info(
+                    f"[{step_name}]   OK: {tokens_prompt}+{tokens_completion} tokens, "
+                    f"{len(response_text)} chars"
+                )
+                error = None
+                break
+
+            body_preview = resp.text[:1000]
+            error = f"HTTP {resp.status_code}: {body_preview}"
+            if (resp.status_code >= 500 or resp.status_code == 429) and attempt < LLM_MAX_RETRIES:
+                delay = attempt * 2
+                logger.warning(f"[{step_name}]   Retryable error, sleeping {delay}s")
+                time.sleep(delay)
+                continue
+            break
+
+        except req_lib.exceptions.RequestException as e:
+            try:
+                session.close()
+            except Exception:
+                pass
+            error = f"{type(e).__name__}: {e}"
+            if attempt < LLM_MAX_RETRIES:
+                delay = min(attempt * 5, 30)
+                logger.warning(f"[{step_name}]   Request failed: {error}, retrying in {delay}s")
+                time.sleep(delay)
+                continue
+            break
+
+    if error:
+        raise RuntimeError(f"OpenRouter LLM error ({step_name}): {error}")
+    return response_text, tokens_prompt, tokens_completion
+
+
+# ── Unified LLM dispatcher ────────────────────────────────────────────────────
+
 def _call_llm(
     system_prompt: str,
     user_prompt: str,
@@ -95,130 +370,71 @@ def _call_llm(
     db_url: Optional[str] = None,
     course_id: Optional[str] = None,
     step_name: str = "",
+    step_key: Optional[str] = None,  # 'summarize' | 'outline' | 'lesson'
 ) -> str:
-    """Единичный вызов LLM через Yandex AI Studio API."""
-    if not settings.yandex_api_key:
-        raise RuntimeError("YANDEX_API_KEY not configured")
+    """
+    Единичный вызов LLM с автоматическим выбором провайдера.
 
-    import requests as req_lib
+    Порядок приоритетов:
+      1. Активная конфигурация из БД для данного шага (step_key)
+      2. Переменные окружения (Yandex)
+    """
+    # Determine provider config
+    cfg: Optional[LLMProviderConfig] = None
+    if step_key:
+        cfg = _load_step_config(db_url, step_key)
+    if cfg is None:
+        if settings.yandex_api_key:
+            cfg = _get_default_config()
+        elif settings.openrouter_api_key:
+            cfg = LLMProviderConfig(
+                provider="openrouter",
+                api_key=settings.openrouter_api_key,
+                api_base=settings.openrouter_api_base,
+                model="deepseek/deepseek-v4-pro",
+            )
+        else:
+            raise RuntimeError("No LLM provider configured (set YANDEX_API_KEY or OPENROUTER_API_KEY)")
 
-    folder_id = settings.yandex_folder_id
-    model_name = settings.yandex_llm_model
-    model_uri = f"gpt://{folder_id}/{model_name}" if folder_id else model_name
-    api_base = _normalize_api_base(settings.yandex_api_base)
-    url = f"{api_base}/responses"
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Api-Key {settings.yandex_api_key}",
-        "Connection": "close",
-    }
-    if folder_id:
-        headers["OpenAI-Project"] = folder_id
-        headers["x-folder-id"] = folder_id
-
-    logger.info(f"[{step_name}] LLM call: url={url}")
-    logger.info(f"[{step_name}]   model={model_uri}  temp={temperature}  max_tokens={max_tokens}")
-    logger.info(f"[{step_name}]   system={len(system_prompt)} chars, user={len(user_prompt)} chars")
+    logger.info(f"[{step_name}]   provider={cfg.provider} model={cfg.model}")
 
     start = time.time()
-    error = None
     response_text = None
     tokens_prompt = tokens_completion = None
-    current_max_tokens = max_tokens
-
-    payload = {
-        "model": model_uri,
-        "instructions": system_prompt,
-        "input": user_prompt,
-        "temperature": temperature,
-        "max_output_tokens": current_max_tokens,
-    }
+    error_str = None
+    model_label = cfg.model
 
     try:
-        for attempt in range(1, LLM_MAX_RETRIES + 1):
-            attempt_start = time.time()
-            try:
-                session = req_lib.Session()
-                resp = session.post(url, headers=headers, json=payload, timeout=300)
-                session.close()
-                http_status = resp.status_code
-                logger.info(
-                    f"[{step_name}]   HTTP {http_status} attempt {attempt}/{LLM_MAX_RETRIES} "
-                    f"({time.time()-attempt_start:.1f}s)"
-                )
-
-                if resp.status_code == 200:
-                    data = resp.json()
-
-                    status = data.get("status", "")
-                    if status == "incomplete":
-                        reason = data.get("incomplete_details", {}).get("reason", "unknown")
-                        logger.warning(f"[{step_name}]   incomplete response, reason={reason}")
-                        try:
-                            response_text = _extract_response_text(data)
-                            tokens_prompt, tokens_completion = _extract_usage(data)
-                            if response_text:
-                                logger.info(f"[{step_name}]   Partial text extracted: {len(response_text)} chars")
-                                error = None
-                                break
-                        except ValueError:
-                            pass
-                        if attempt < LLM_MAX_RETRIES:
-                            current_max_tokens += 2000
-                            payload["max_output_tokens"] = current_max_tokens
-                            logger.warning(f"[{step_name}]   No text, retrying with max_tokens={current_max_tokens}")
-                            time.sleep(2)
-                            continue
-                        error = f"Incomplete response with no output text (reason={reason})"
-                        break
-
-                    response_text = _extract_response_text(data)
-                    tokens_prompt, tokens_completion = _extract_usage(data)
-                    logger.info(
-                        f"[{step_name}]   OK: {tokens_prompt}+{tokens_completion} tokens, "
-                        f"{len(response_text)} chars"
-                    )
-                    error = None
-                    break
-
-                body_preview = resp.text[:1000]
-                error = f"HTTP {resp.status_code}: {body_preview}"
-
-                if (resp.status_code >= 500 or resp.status_code == 429) and attempt < LLM_MAX_RETRIES:
-                    delay = attempt * 2
-                    logger.warning(f"[{step_name}]   Retryable error, sleeping {delay}s")
-                    time.sleep(delay)
-                    continue
-
-                logger.error(f"[{step_name}]   Response: {body_preview}")
-                break
-
-            except req_lib.exceptions.RequestException as e:
-                try:
-                    session.close()
-                except Exception:
-                    pass
-                error = f"{type(e).__name__}: {e}"
-                if attempt < LLM_MAX_RETRIES:
-                    delay = min(attempt * 5, 30)
-                    logger.warning(f"[{step_name}]   Request failed: {error}, retrying in {delay}s (attempt {attempt}/{LLM_MAX_RETRIES})")
-                    time.sleep(delay)
-                    continue
-                logger.error(f"[{step_name}]   All {LLM_MAX_RETRIES} attempts failed: {error}")
-                break
-
+        if cfg.provider == "openrouter":
+            response_text, tokens_prompt, tokens_completion = _call_openrouter(
+                cfg, system_prompt, user_prompt,
+                temperature=temperature, max_tokens=max_tokens, step_name=step_name,
+            )
+        else:
+            response_text, tokens_prompt, tokens_completion = _call_yandex(
+                cfg, system_prompt, user_prompt,
+                temperature=temperature, max_tokens=max_tokens, step_name=step_name,
+            )
+            # Use model URI for logging
+            if cfg.folder_id:
+                model_label = f"gpt://{cfg.folder_id}/{cfg.model}"
+    except RuntimeError as e:
+        error_str = str(e)
     except Exception as e:
-        error = f"{type(e).__name__}: {e}"
-        logger.error(f"[{step_name}]   Exception: {error}")
-        logger.debug(f"[{step_name}]   {traceback.format_exc()}")
+        error_str = f"{type(e).__name__}: {e}"
+        logger.error(f"[{step_name}]   Unexpected exception: {error_str}")
+        logger.debug(traceback.format_exc())
     finally:
         duration_ms = int((time.time() - start) * 1000)
         if db_url:
-            _save_log(db_url, course_id, model_uri, system_prompt, user_prompt,
-                      response_text, tokens_prompt, tokens_completion, duration_ms, error)
+            _save_log(
+                db_url, course_id, model_label,
+                system_prompt, user_prompt,
+                response_text, tokens_prompt, tokens_completion, duration_ms, error_str,
+            )
 
-    if error:
-        raise RuntimeError(f"LLM error ({step_name}): {error}")
+    if error_str:
+        raise RuntimeError(f"LLM error ({step_name}): {error_str}")
 
     return response_text
 
@@ -272,8 +488,8 @@ def _parse_outline_text(text: str) -> tuple[str, list[str]]:
 
 def _parse_lesson_text(text: str) -> dict:
     """
-    Parse lesson response: extract content, key_points, and quiz from markdown.
-    Expected sections separated by ### headers.
+    Parse lesson response: extract content, key_points, and MCQ quiz from markdown.
+    Quiz format: **В<N>:** question / A) ... B) ... C) ... D) ... / **Ответ:** X / **Пояснение:** ...
     """
     content = text.strip()
     key_points: list[str] = []
@@ -303,15 +519,50 @@ def _parse_lesson_text(text: str) -> dict:
     if quiz_match:
         quiz_section = content[quiz_match.end():]
 
-        questions = re.findall(r'\*\*В\d+[.:\)]*\*\*\s*(.+)', quiz_section)
-        answers = re.findall(r'\*\*О\d+[.:\)]*\*\*\s*(.+)', quiz_section)
+        # Split into question blocks by **В<N>:**
+        blocks = re.split(r'\*\*В(\d+)[:\.\)]\*\*\s*', quiz_section)
+        # blocks = ['prefix', '1', 'question block', '2', 'question block', ...]
 
-        if not questions:
-            questions = re.findall(r'(?:Вопрос|В)\s*\d+[.:\)]\s*(.+)', quiz_section)
-            answers = re.findall(r'(?:Ответ|О)\s*\d+[.:\)]\s*(.+)', quiz_section)
+        i = 1
+        while i + 1 < len(blocks):
+            block_text = blocks[i + 1].strip()
+            lines = [ln.strip() for ln in block_text.split('\n')]
 
-        for q, a in zip(questions, answers):
-            quiz.append({"question": q.strip(), "answer": a.strip()})
+            question = ''
+            options: list[str] = []
+            correct = 0
+            explanation = ''
+
+            for line in lines:
+                if not line:
+                    continue
+                # Option lines: A) ... B) ... C) ... D) ...
+                opt_m = re.match(r'^([A-D])[.\)]\s+(.+)', line)
+                if opt_m:
+                    options.append(opt_m.group(2).strip())
+                    continue
+                # Answer: **Ответ:** A  (or without **)
+                ans_m = re.match(r'^\*{0,2}Ответ[:\*]*\*{0,2}\s*:?\s*([A-D])', line)
+                if ans_m:
+                    correct = ord(ans_m.group(1)) - ord('A')
+                    continue
+                # Explanation: **Пояснение:** ...
+                exp_m = re.match(r'^\*{0,2}Пояснение[:\*]*\*{0,2}\s*:?\s*(.+)', line)
+                if exp_m:
+                    explanation = exp_m.group(1).strip()
+                    continue
+                # First non-special line = question text
+                if not question and not re.match(r'^\*{0,2}(Ответ|Пояснение)', line):
+                    question = line
+
+            if question and len(options) >= 2:
+                quiz.append({
+                    "question": question,
+                    "options": options,
+                    "correct": correct,
+                    "explanation": explanation,
+                })
+            i += 2
 
     logger.info(f"  _parse_lesson: content={len(main_content)} chars, "
                 f"key_points={len(key_points)}, quiz={len(quiz)}")
@@ -323,6 +574,41 @@ def _parse_lesson_text(text: str) -> dict:
     }
 
 
+# ── Step 0: Классификация темы → контент-директива ───────────────────────────
+
+def step_classify(
+    topic: str,
+    direction_id: str = "general",
+    *,
+    db_url: Optional[str] = None,
+    course_id: Optional[str] = None,
+) -> str:
+    """
+    Анализирует тему и формирует контент-директиву, которая инжектируется
+    в системные промпты шагов 1–3, направляя стиль и содержание курса.
+    """
+    config = DIRECTION_CONFIGS.get(direction_id, DIRECTION_CONFIGS[DEFAULT_DIRECTION])
+
+    logger.info(f"[step0:classify] topic={topic!r}, direction={direction_id}")
+
+    user_prompt = CLASSIFY_USER.format(
+        topic=topic,
+        direction_name=config["name"],
+    )
+
+    result = _call_llm(
+        CLASSIFY_SYSTEM, user_prompt,
+        temperature=0.5,
+        max_tokens=400,
+        db_url=db_url,
+        course_id=course_id,
+        step_name="step0:classify",
+        step_key="classify",
+    )
+    logger.info(f"[step0:classify] Directive generated: {len(result)} chars → {result[:120]!r}…")
+    return result
+
+
 # ── Step 1: Суммаризация ─────────────────────────────────────────────────────
 
 def step_summarize(
@@ -330,6 +616,7 @@ def step_summarize(
     topic: str,
     direction_id: str = "general",
     *,
+    topic_context: str = "",
     db_url: Optional[str] = None,
     course_id: Optional[str] = None,
 ) -> str:
@@ -352,13 +639,18 @@ def step_summarize(
         chunks=chunks_text,
     )
 
+    system = SUMMARIZE_SYSTEM
+    if topic_context:
+        system += f"\n\n## Контекст темы (учитывай при анализе)\n{topic_context}"
+
     result = _call_llm(
-        SUMMARIZE_SYSTEM, user_prompt,
+        system, user_prompt,
         temperature=0.3,
         max_tokens=3000,
         db_url=db_url,
         course_id=course_id,
         step_name="step1:summarize",
+        step_key="summarize",
     )
     logger.info(f"[step1:summarize] Summary generated: {len(result)} chars")
     return result
@@ -371,6 +663,7 @@ def step_outline(
     topic: str,
     direction_id: str = "general",
     *,
+    topic_context: str = "",
     db_url: Optional[str] = None,
     course_id: Optional[str] = None,
 ) -> tuple[str, list[str]]:
@@ -386,13 +679,18 @@ def step_outline(
         outline_guide=config["outline_guide"],
     )
 
+    system = OUTLINE_SYSTEM
+    if topic_context:
+        system += f"\n\n## Контекст темы (строго соблюдай при составлении структуры)\n{topic_context}"
+
     response = _call_llm(
-        OUTLINE_SYSTEM, user_prompt,
+        system, user_prompt,
         temperature=0.4,
         max_tokens=1500,
         db_url=db_url,
         course_id=course_id,
         step_name="step2:outline",
+        step_key="outline",
     )
 
     title, parts = _parse_outline_text(response)
@@ -420,6 +718,7 @@ def step_lesson(
     *,
     temperature: float = 0.7,
     tone_suffix: str = "",
+    topic_context: str = "",
     db_url: Optional[str] = None,
     course_id: Optional[str] = None,
 ) -> dict:
@@ -436,6 +735,8 @@ def step_lesson(
         logger.warning(f"[{step_label}] No chunks — LLM will use general knowledge")
 
     system = LESSON_SYSTEM
+    if topic_context:
+        system += f"\n\n## Контекст темы (строго следуй этим указаниям)\n{topic_context}"
     if tone_suffix:
         system += "\n" + tone_suffix
 
@@ -457,6 +758,7 @@ def step_lesson(
         db_url=db_url,
         course_id=course_id,
         step_name=step_label,
+        step_key="lesson",
     )
 
     parsed = _parse_lesson_text(response)
@@ -473,6 +775,7 @@ def generate_all_lessons(
     *,
     temperature: float = 0.7,
     tone_suffix: str = "",
+    topic_context: str = "",
     db_url: Optional[str] = None,
     course_id: Optional[str] = None,
 ) -> dict:
@@ -500,6 +803,7 @@ def generate_all_lessons(
                 part_title, part_num, course_title, topic, chunks, direction_id,
                 temperature=temperature,
                 tone_suffix=tone_suffix,
+                topic_context=topic_context,
                 db_url=db_url,
                 course_id=course_id,
             )

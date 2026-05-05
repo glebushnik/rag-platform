@@ -18,7 +18,7 @@ from functools import partial
 from .config import settings
 from .database import get_db
 from .llm import (
-    step_summarize, step_outline, generate_all_lessons,
+    step_classify, step_summarize, step_outline, generate_all_lessons,
     load_tone, mock_course,
 )
 
@@ -78,6 +78,10 @@ def get_user_id(x_user_id: str = Header(...)) -> str:
 
 def get_user_role(x_user_role: str = Header(default="USER")) -> str:
     return x_user_role
+
+
+def get_user_email(x_user_email: str = Header(default="")) -> str:
+    return x_user_email
 
 
 def require_admin(role: str = Depends(get_user_role)):
@@ -262,103 +266,111 @@ async def _build_course(course_id: str, topic: str, source_ids: Optional[List[st
                 initial_chunks = await _retrieve_chunks(client, topic, source_ids, top_k)
             logger.info(f"[{tag}] Step 1 done: {len(initial_chunks)} chunks in {time.time()-t0:.1f}s")
 
-            if not initial_chunks and not settings.yandex_api_key:
-                logger.warning(f"[{tag}] No chunks and no API key → using mock course")
-                course_data = mock_course(topic)
-            else:
-                # ── Step 2: Суммаризация материалов ──────────────────────
-                t0 = time.time()
-                total_chars = sum(len(c) for c in initial_chunks)
-                logger.info(f"[{tag}] ── Step 2/5: Summarize ({len(initial_chunks)} chunks, {total_chars} chars) ──")
-                await _update_step(db, course_id, 2, "Анализ материалов")
-                summary = await loop.run_in_executor(
-                    None,
-                    partial(step_summarize, initial_chunks, topic, direction_id,
-                            db_url=db_url, course_id=course_id),
-                )
-                logger.info(f"[{tag}] Step 2 done: summary {len(summary)} chars in {time.time()-t0:.1f}s")
+            # ── Step 1.5: Классификация темы → контент-директива ─────
+            t0 = time.time()
+            logger.info(f"[{tag}] ── Step 1.5/5: Classify topic ──")
+            await _update_step(db, course_id, 1, "Анализ темы")
+            topic_context = await loop.run_in_executor(
+                None,
+                partial(step_classify, topic, direction_id,
+                        db_url=db_url, course_id=course_id),
+            )
+            logger.info(f"[{tag}] Step 1.5 done: directive {len(topic_context)} chars in {time.time()-t0:.1f}s")
 
-                # ── Step 3: Генерация структуры курса (plain text) ───────
-                t0 = time.time()
-                logger.info(f"[{tag}] ── Step 3/5: Generate outline ──")
-                await _update_step(db, course_id, 3, "Составление плана")
-                course_title, parts = await loop.run_in_executor(
-                    None,
-                    partial(step_outline, summary, topic, direction_id,
-                            db_url=db_url, course_id=course_id),
-                )
-                logger.info(f"[{tag}] Step 3 done: title={course_title!r}, {len(parts)} parts in {time.time()-t0:.1f}s")
-                for i, p in enumerate(parts, 1):
-                    logger.info(f"[{tag}]   Part {i}: {p[:60]}")
+            # ── Step 2: Суммаризация материалов ──────────────────────
+            t0 = time.time()
+            total_chars = sum(len(c) for c in initial_chunks)
+            logger.info(f"[{tag}] ── Step 2/5: Summarize ({len(initial_chunks)} chunks, {total_chars} chars) ──")
+            await _update_step(db, course_id, 2, "Анализ материалов")
+            summary = await loop.run_in_executor(
+                None,
+                partial(step_summarize, initial_chunks, topic, direction_id,
+                        topic_context=topic_context, db_url=db_url, course_id=course_id),
+            )
+            logger.info(f"[{tag}] Step 2 done: summary {len(summary)} chars in {time.time()-t0:.1f}s")
 
-                # ── Step 4: Поиск чанков для каждой части ────────────────
-                t0 = time.time()
-                logger.info(f"[{tag}] ── Step 4/5: Per-part retrieval ({len(parts)} queries) ──")
-                await _update_step(db, course_id, 4, "Подбор материалов")
+            # ── Step 3: Генерация структуры курса (plain text) ───────
+            t0 = time.time()
+            logger.info(f"[{tag}] ── Step 3/5: Generate outline ──")
+            await _update_step(db, course_id, 3, "Составление плана")
+            course_title, parts = await loop.run_in_executor(
+                None,
+                partial(step_outline, summary, topic, direction_id,
+                        topic_context=topic_context, db_url=db_url, course_id=course_id),
+            )
+            logger.info(f"[{tag}] Step 3 done: title={course_title!r}, {len(parts)} parts in {time.time()-t0:.1f}s")
+            for i, p in enumerate(parts, 1):
+                logger.info(f"[{tag}]   Part {i}: {p[:60]}")
 
-                part_chunks: dict[int, List[str]] = {}
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    for i, part_title in enumerate(parts, 1):
-                        chunks = await _retrieve_chunks(client, part_title, source_ids, 8)
-                        part_chunks[i] = chunks if chunks else initial_chunks[:5]
+            # ── Step 4: Поиск чанков для каждой части ────────────────
+            t0 = time.time()
+            logger.info(f"[{tag}] ── Step 4/5: Per-part retrieval ({len(parts)} queries) ──")
+            await _update_step(db, course_id, 4, "Подбор материалов")
 
-                total_retrieved = sum(len(v) for v in part_chunks.values())
-                logger.info(f"[{tag}] Step 4 done: {total_retrieved} chunks total in {time.time()-t0:.1f}s")
-
-                # ── Step 5: Генерация уроков (параллельно) ────────────────
-                t0 = time.time()
-                logger.info(f"[{tag}] ── Step 5/5: Generate lessons ({len(parts)} parts, parallel) ──")
-                await _update_step(db, course_id, 5, "Написание уроков")
-                tone_temp, tone_suffix = await loop.run_in_executor(
-                    None, partial(load_tone, db_url, tone_id),
-                )
-                logger.info(f"[{tag}]   Tone: temperature={tone_temp}, suffix_len={len(tone_suffix)}")
-
-                tasks = []
+            part_chunks: dict[int, List[str]] = {}
+            async with httpx.AsyncClient(timeout=60.0) as client:
                 for i, part_title in enumerate(parts, 1):
-                    tasks.append((
-                        i,
-                        part_title,
-                        course_title,
-                        topic,
-                        part_chunks.get(i, initial_chunks[:5]),
-                    ))
+                    chunks = await _retrieve_chunks(client, part_title, source_ids, 8)
+                    part_chunks[i] = chunks if chunks else initial_chunks[:5]
 
-                lesson_results = await loop.run_in_executor(
-                    None,
-                    partial(generate_all_lessons, tasks, direction_id,
-                            temperature=tone_temp, tone_suffix=tone_suffix,
-                            db_url=db_url, course_id=course_id),
-                )
+            total_retrieved = sum(len(v) for v in part_chunks.values())
+            logger.info(f"[{tag}] Step 4 done: {total_retrieved} chunks total in {time.time()-t0:.1f}s")
 
-                ok_count = sum(1 for v in lesson_results.values() if "Ошибка" not in v.get("content", ""))
-                fail_count = len(lesson_results) - ok_count
-                logger.info(f"[{tag}] Step 5 done: {ok_count} OK, {fail_count} failed in {time.time()-t0:.1f}s")
+            # ── Step 5: Генерация уроков (параллельно) ────────────────
+            t0 = time.time()
+            logger.info(f"[{tag}] ── Step 5/5: Generate lessons ({len(parts)} parts, parallel) ──")
+            await _update_step(db, course_id, 5, "Написание уроков")
+            tone_temp, tone_suffix = await loop.run_in_executor(
+                None, partial(load_tone, db_url, tone_id),
+            )
+            logger.info(f"[{tag}]   Tone: temperature={tone_temp}, suffix_len={len(tone_suffix)}")
 
-                # ── Assembly — сборка финального курса ────────────────────
-                modules = []
-                for i, part_title in enumerate(parts, 1):
-                    data = lesson_results.get(i, {"content": "", "key_points": [], "quiz": []})
-                    modules.append({
+            tasks = []
+            for i, part_title in enumerate(parts, 1):
+                tasks.append((
+                    i,
+                    part_title,
+                    course_title,
+                    topic,
+                    part_chunks.get(i, initial_chunks[:5]),
+                ))
+
+            lesson_results = await loop.run_in_executor(
+                None,
+                partial(generate_all_lessons, tasks, direction_id,
+                        temperature=tone_temp, tone_suffix=tone_suffix,
+                        topic_context=topic_context,
+                        db_url=db_url, course_id=course_id),
+            )
+
+            ok_count = sum(1 for v in lesson_results.values() if "Ошибка" not in v.get("content", ""))
+            fail_count = len(lesson_results) - ok_count
+            logger.info(f"[{tag}] Step 5 done: {ok_count} OK, {fail_count} failed in {time.time()-t0:.1f}s")
+
+            # ── Assembly — сборка финального курса ────────────────────
+            modules = []
+            for i, part_title in enumerate(parts, 1):
+                data = lesson_results.get(i, {"content": "", "key_points": [], "quiz": []})
+                modules.append({
+                    "title": part_title,
+                    "sections": [{
                         "title": part_title,
-                        "sections": [{
-                            "title": part_title,
-                            "content": data.get("content", ""),
-                            "key_points": data.get("key_points", []),
-                            "quiz": data.get("quiz", []),
-                        }],
-                    })
+                        "content": data.get("content", ""),
+                        "key_points": data.get("key_points", []),
+                        "quiz": data.get("quiz", []),
+                    }],
+                })
 
-                course_data = {
-                    "title": course_title,
-                    "description": f"Курс по теме «{topic}»",
-                    "learning_objectives": [],
-                    "modules": modules,
-                    "conclusion": (
-                        f"Вы завершили курс «{course_title}». "
-                        f"Продолжайте практиковаться и углубляйте знания."
-                    ),
-                }
+            course_data = {
+                "title": course_title,
+                "description": f"Курс по теме «{topic}»",
+                "learning_objectives": [],
+                "modules": modules,
+                "conclusion": (
+                    f"Вы завершили курс «{course_title}». "
+                    f"Продолжайте практиковаться и углубляйте знания."
+                ),
+            }
 
             # ── Сохранение результата ────────────────────────────────────
             course_json = json.dumps(course_data, ensure_ascii=False)
@@ -545,6 +557,110 @@ async def list_llm_logs(limit: int = 50, db: AsyncSession = Depends(get_db)):
         }
         for r in result.fetchall()
     ]
+
+
+# ── Admin: LLM Providers ──────────────────────────────────────────────────────
+
+class LLMProviderUpdate(BaseModel):
+    api_key: Optional[str] = None
+    api_base: Optional[str] = None
+    folder_id: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
+class LLMStepConfigUpdate(BaseModel):
+    provider_id: str
+    model: str
+
+
+@app.get("/api/admin/llm-providers", dependencies=[Depends(require_admin)])
+async def list_llm_providers(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(
+        text("SELECT id, display_name, api_key, api_base, extra_config, enabled, updated_at FROM llm_providers ORDER BY id")
+    )
+    rows = result.fetchall()
+    return [
+        {
+            "id": r.id,
+            "display_name": r.display_name,
+            "api_key_set": bool(r.api_key),
+            "api_key_preview": ("***" + r.api_key[-4:]) if r.api_key else "",
+            "api_base": r.api_base,
+            "folder_id": (r.extra_config or {}).get("folder_id", ""),
+            "enabled": r.enabled,
+            "updated_at": r.updated_at,
+        }
+        for r in rows
+    ]
+
+
+@app.put("/api/admin/llm-providers/{provider_id}", dependencies=[Depends(require_admin)])
+async def update_llm_provider(
+    provider_id: str, body: LLMProviderUpdate, db: AsyncSession = Depends(get_db)
+):
+    updates = []
+    params: dict = {"id": provider_id}
+    if body.api_key is not None:
+        updates.append("api_key = :api_key")
+        params["api_key"] = body.api_key
+    if body.api_base is not None:
+        updates.append("api_base = :api_base")
+        params["api_base"] = body.api_base
+    if body.folder_id is not None:
+        updates.append("extra_config = jsonb_set(COALESCE(extra_config, '{}'), '{folder_id}', to_jsonb(:folder_id::text))")
+        params["folder_id"] = body.folder_id
+    if body.enabled is not None:
+        updates.append("enabled = :enabled")
+        params["enabled"] = body.enabled
+    if updates:
+        updates.append("updated_at = NOW()")
+        await db.execute(
+            text(f"UPDATE llm_providers SET {', '.join(updates)} WHERE id = :id"),
+            params,
+        )
+        await db.commit()
+    return {"status": "ok"}
+
+
+@app.get("/api/admin/llm-step-configs", dependencies=[Depends(require_admin)])
+async def list_llm_step_configs(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(
+        text("""
+            SELECT s.step_name, s.provider_id, s.model, p.display_name AS provider_name, s.updated_at
+            FROM llm_step_configs s
+            JOIN llm_providers p ON p.id = s.provider_id
+            ORDER BY s.step_name
+        """)
+    )
+    return [
+        {
+            "step_name": r.step_name,
+            "provider_id": r.provider_id,
+            "model": r.model,
+            "provider_name": r.provider_name,
+            "updated_at": r.updated_at,
+        }
+        for r in result.fetchall()
+    ]
+
+
+@app.put("/api/admin/llm-step-configs/{step_name}", dependencies=[Depends(require_admin)])
+async def update_llm_step_config(
+    step_name: str, body: LLMStepConfigUpdate, db: AsyncSession = Depends(get_db)
+):
+    await db.execute(
+        text("""
+            INSERT INTO llm_step_configs (step_name, provider_id, model, updated_at)
+            VALUES (:step, :provider, :model, NOW())
+            ON CONFLICT (step_name) DO UPDATE
+            SET provider_id = EXCLUDED.provider_id,
+                model       = EXCLUDED.model,
+                updated_at  = NOW()
+        """),
+        {"step": step_name, "provider": body.provider_id, "model": body.model},
+    )
+    await db.commit()
+    return {"status": "ok"}
 
 
 # ── Favorites ─────────────────────────────────────────────────────────────────
@@ -770,6 +886,160 @@ strong {{ font-weight: 500; }}
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="course-{course_id[:8]}.pdf"'},
     )
+
+
+# ── Quiz ─────────────────────────────────────────────────────────────────────
+
+class QuizSubmitRequest(BaseModel):
+    answers: List[int]  # selected option index per question (0-based)
+    time_spent_seconds: int = 0
+    user_name: Optional[str] = None
+
+
+def _extract_quiz_questions(content: dict) -> list[dict]:
+    """Flatten MCQ questions from course content. Only returns questions with options."""
+    questions = []
+    for mi, module in enumerate(content.get("modules", [])):
+        for section in module.get("sections", []):
+            for q in section.get("quiz", []):
+                if not isinstance(q, dict):
+                    continue
+                opts = q.get("options") or []
+                if not opts:
+                    continue
+                questions.append({
+                    "question": q.get("question", ""),
+                    "options": opts,
+                    "correct": q.get("correct", 0),
+                    "explanation": q.get("explanation", ""),
+                    "module_title": module.get("title", ""),
+                    "module_index": mi,
+                })
+    return questions
+
+
+@app.get("/api/courses/{course_id}/quiz")
+async def get_quiz(
+    course_id: str,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_user_id),
+):
+    ensure_uuid(course_id, "Course not found")
+    result = await db.execute(
+        text("""SELECT c.* FROM courses c
+                LEFT JOIN published_courses p ON p.course_id = c.id
+                WHERE c.id = :id AND (c.user_id = :uid OR p.course_id IS NOT NULL)"""),
+        {"id": course_id, "uid": user_id},
+    )
+    row = result.fetchone()
+    if not row:
+        raise HTTPException(404, "Course not found")
+    if row.status != "ready":
+        raise HTTPException(400, "Course is not ready yet")
+
+    content = row.content if isinstance(row.content, dict) else json.loads(row.content or "{}")
+    questions = _extract_quiz_questions(content)
+
+    if not questions:
+        raise HTTPException(
+            422,
+            "Этот курс был сгенерирован до введения тестов с вариантами ответов. "
+            "Пересоздайте курс, чтобы получить полноценный тест."
+        )
+
+    return {
+        "course_id": course_id,
+        "course_title": row.title,
+        "total_questions": len(questions),
+        "time_limit_seconds": 900,
+        "questions": questions,
+    }
+
+
+@app.post("/api/courses/{course_id}/quiz/submit")
+async def submit_quiz(
+    course_id: str,
+    body: QuizSubmitRequest,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_user_id),
+    user_email: str = Depends(get_user_email),
+):
+    ensure_uuid(course_id, "Course not found")
+    result = await db.execute(
+        text("SELECT content, title FROM courses WHERE id = :id"), {"id": course_id}
+    )
+    row = result.fetchone()
+    if not row or not row.content:
+        raise HTTPException(404, "Course not found")
+
+    content = row.content if isinstance(row.content, dict) else json.loads(row.content)
+    questions = _extract_quiz_questions(content)
+
+    if len(body.answers) != len(questions):
+        raise HTTPException(400, f"Expected {len(questions)} answers, got {len(body.answers)}")
+
+    score = sum(1 for i, q in enumerate(questions) if body.answers[i] == q["correct"])
+    total = len(questions)
+
+    user_name = body.user_name or (user_email.split("@")[0] if user_email else "Аноним")
+
+    await db.execute(
+        text("""INSERT INTO quiz_results (course_id, user_id, user_name, score, total, time_spent_seconds)
+                VALUES (:cid, :uid, :name, :score, :total, :time)"""),
+        {
+            "cid": course_id, "uid": user_id, "name": user_name,
+            "score": score, "total": total, "time": body.time_spent_seconds,
+        },
+    )
+    await db.commit()
+
+    rank_res = await db.execute(
+        text("""SELECT COUNT(*) FROM quiz_results
+                WHERE course_id = :cid AND score > :score"""),
+        {"cid": course_id, "score": score},
+    )
+    rank = (rank_res.scalar() or 0) + 1
+
+    correct_answers = [q["correct"] for q in questions]
+
+    return {
+        "score": score,
+        "total": total,
+        "percent": round(score / total * 100) if total > 0 else 0,
+        "correct_answers": correct_answers,
+        "rank": rank,
+    }
+
+
+@app.get("/api/courses/{course_id}/quiz/leaderboard")
+async def get_leaderboard(
+    course_id: str,
+    limit: int = 20,
+    db: AsyncSession = Depends(get_db),
+    user_id: str = Depends(get_user_id),
+):
+    ensure_uuid(course_id, "Course not found")
+    result = await db.execute(
+        text("""SELECT user_name, score, total, time_spent_seconds, created_at
+                FROM quiz_results
+                WHERE course_id = :cid
+                ORDER BY score DESC, time_spent_seconds ASC
+                LIMIT :lim"""),
+        {"cid": course_id, "lim": limit},
+    )
+    rows = result.fetchall()
+    return [
+        {
+            "rank": i + 1,
+            "user_name": r.user_name,
+            "score": r.score,
+            "total": r.total,
+            "percent": round(r.score / r.total * 100) if r.total > 0 else 0,
+            "time_spent_seconds": r.time_spent_seconds,
+            "created_at": r.created_at,
+        }
+        for i, r in enumerate(rows)
+    ]
 
 
 # ── Community ─────────────────────────────────────────────────────────────────

@@ -2,7 +2,41 @@ import api from './client'
 
 export interface QuizItem {
   question: string
-  answer: string
+  // MCQ format (new courses)
+  options?: string[]
+  correct?: number
+  explanation?: string
+  // Legacy Q&A format (old courses)
+  answer?: string
+  // Source info (from quiz endpoint)
+  module_title?: string
+  module_index?: number
+}
+
+export interface QuizData {
+  course_id: string
+  course_title: string
+  total_questions: number
+  time_limit_seconds: number
+  questions: QuizItem[]
+}
+
+export interface QuizSubmitResult {
+  score: number
+  total: number
+  percent: number
+  correct_answers: number[]
+  rank: number
+}
+
+export interface LeaderboardEntry {
+  rank: number
+  user_name: string
+  score: number
+  total: number
+  percent: number
+  time_spent_seconds: number
+  created_at: string
 }
 export interface CourseSection {
   title: string
@@ -55,6 +89,31 @@ export const coursesApi = {
     api.put(`/courses/${courseId}/progress`, { section_key: sectionKey, completed }).then(r => r.data),
   exportPdf: (courseId: string) =>
     api.get(`/courses/${courseId}/export/pdf`, { responseType: 'blob' }).then(r => r.data),
+  getQuiz: (courseId: string) =>
+    api.get<QuizData>(`/courses/${courseId}/quiz`).then(r => r.data),
+  submitQuiz: (courseId: string, data: { answers: number[]; time_spent_seconds: number; user_name?: string }) =>
+    api.post<QuizSubmitResult>(`/courses/${courseId}/quiz/submit`, data).then(r => r.data),
+  getLeaderboard: (courseId: string) =>
+    api.get<LeaderboardEntry[]>(`/courses/${courseId}/quiz/leaderboard`).then(r => r.data),
+}
+
+export interface LLMProvider {
+  id: string
+  display_name: string
+  api_key_set: boolean
+  api_key_preview: string
+  api_base: string
+  folder_id: string
+  enabled: boolean
+  updated_at: string
+}
+
+export interface LLMStepConfig {
+  step_name: string
+  provider_id: string
+  model: string
+  provider_name: string
+  updated_at: string
 }
 
 export const adminApi = {
@@ -62,4 +121,12 @@ export const adminApi = {
   updatePrompt: (name: string, data: { system_prompt: string; user_prompt_template: string }) =>
     api.put(`/admin/prompts/${name}`, data).then(r => r.data),
   llmLogs: (limit = 50) => api.get(`/admin/llm-logs?limit=${limit}`).then(r => r.data),
+  getLLMProviders: () => api.get<LLMProvider[]>('/admin/llm-providers').then(r => r.data),
+  updateLLMProvider: (
+    id: string,
+    data: { api_key?: string; api_base?: string; folder_id?: string; enabled?: boolean },
+  ) => api.put(`/admin/llm-providers/${id}`, data).then(r => r.data),
+  getLLMStepConfigs: () => api.get<LLMStepConfig[]>('/admin/llm-step-configs').then(r => r.data),
+  updateLLMStepConfig: (stepName: string, data: { provider_id: string; model: string }) =>
+    api.put(`/admin/llm-step-configs/${stepName}`, data).then(r => r.data),
 }

@@ -47,7 +47,7 @@ def route_to_url(path: str) -> str:
         return settings.retrieval_service_url + path
     if path.startswith("/api/courses") or path.startswith("/api/favorites") \
        or path.startswith("/api/community") or path.startswith("/api/directions") \
-       or path.startswith("/api/tones"):
+       or path.startswith("/api/tones") or path.startswith("/api/admin"):
         return settings.course_builder_service_url + path
     if path.startswith("/api/email"):
         return settings.email_service_url + path
@@ -65,7 +65,7 @@ async def analytics_bff(request: Request):
         raise HTTPException(status_code=401, detail="Authorization required")
     token = auth_header[7:]
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256", "HS384", "HS512"])
         user_id = payload.get("sub", "")
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -135,7 +135,10 @@ async def gateway(request: Request, path: str):
             raise HTTPException(status_code=401, detail="Authorization required")
         token = auth_header[7:]
         try:
-            payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+            payload = jwt.decode(
+                token, settings.jwt_secret,
+                algorithms=["HS256", "HS384", "HS512"],
+            )
             extra_headers = {
                 "X-User-Id": payload.get("sub", ""),
                 "X-User-Email": payload.get("email", ""),
