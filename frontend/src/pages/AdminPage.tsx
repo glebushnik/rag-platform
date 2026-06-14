@@ -15,16 +15,18 @@ interface LlmLog {
 
 // Recommended model presets for each step
 const STEP_META: Record<string, { label: string; hint: string }> = {
+  classify:  { label: 'Классификация темы (шаг 0)', hint: 'Анализ темы и генерация контент-директивы. Быстрая модель.' },
   summarize: { label: 'Суммаризация (шаг 1)', hint: 'Сжатие чанков в конспект. Быстрая, дешёвая модель.' },
   outline:   { label: 'Структура курса (шаг 2)', hint: 'Генерация 10 частей + заголовка. Хорошо структурирующая модель.' },
   lesson:    { label: 'Контент урока (шаг 3)', hint: 'Markdown + Quiz для каждой части. Самая качественная модель.' },
 }
 
 const OPENROUTER_MODELS = [
-  { id: 'qwen/qwen3.6-flash',        label: 'Qwen 3.6 Flash — быстрый, дешёвый' },
-  { id: 'google/gemini-3.1-flash-tts-preview', label: 'Gemini 3.1 Flash — структура, скорость' },
+  { id: 'qwen/qwen3-8b',              label: 'Qwen3 8B — ультрабыстрый, бесплатный' },
+  { id: 'qwen/qwen3.6-flash',         label: 'Qwen 3.6 Flash — быстрый, <1 мин латенси' },
+  { id: 'deepseek/deepseek-v4-flash', label: 'DeepSeek V4 Flash — быстрый, <1 мин латенси' },
+  { id: 'google/gemini-2.0-flash-001', label: 'Gemini 2.0 Flash — структура, скорость' },
   { id: 'qwen/qwen3.6-max-preview',   label: 'Qwen 3.6 Max Preview — качество' },
-  { id: 'deepseek/deepseek-v4-flash', label: 'DeepSeek V4 Flash — быстрый' },
   { id: 'deepseek/deepseek-v4-pro',   label: 'DeepSeek V4 Pro — максимальное качество' },
 ]
 
@@ -318,21 +320,21 @@ export default function AdminPage() {
                         </select>
                       </td>
                       <td className="px-4 py-4">
-                        <input
-                          list={`models-${stepName}`}
+                        <select
                           value={edit.model}
                           onChange={e => setStepEdits(prev => ({
                             ...prev,
                             [stepName]: { ...prev[stepName], model: e.target.value },
                           }))}
-                          placeholder="ID модели"
                           className="w-full px-2.5 py-1.5 text-sm bg-stone-50 border border-stone-200 rounded-lg outline-none focus:border-indigo-300 transition-all font-mono"
-                        />
-                        <datalist id={`models-${stepName}`}>
+                        >
+                          {!models.find(m => m.id === edit.model) && edit.model && (
+                            <option value={edit.model}>{edit.model}</option>
+                          )}
                           {models.map(m => (
                             <option key={m.id} value={m.id}>{m.label}</option>
                           ))}
-                        </datalist>
+                        </select>
                       </td>
                       <td className="px-4 py-4 text-right">
                         <button
@@ -355,11 +357,13 @@ export default function AdminPage() {
           </div>
 
           {/* Recommended defaults hint */}
-          <div className="bg-indigo-50 border border-indigo-100 rounded-xl px-4 py-3 text-xs text-indigo-700">
-            <span className="font-semibold">Рекомендуемое распределение (OpenRouter):</span>{' '}
-            Суммаризация → <code>qwen/qwen3.6-flash</code> (дёшево, быстро) ·
-            Структура → <code>google/gemini-3.1-flash-tts-preview</code> (чёткая структура) ·
-            Уроки → <code>deepseek/deepseek-v4-pro</code> (максимальное качество контента)
+          <div className="bg-indigo-50 border border-indigo-100 rounded-xl px-4 py-3 text-xs text-indigo-700 space-y-1">
+            <p><span className="font-semibold">Рекомендуемое распределение (OpenRouter, быстрая генерация):</span></p>
+            <p>
+              Классификация + Суммаризация + Структура → <code className="bg-indigo-100 px-1 rounded">qwen/qwen3.6-flash</code> или <code className="bg-indigo-100 px-1 rounded">deepseek/deepseek-v4-flash</code> (латенси &lt;1 мин) ·
+              Уроки → <code className="bg-indigo-100 px-1 rounded">deepseek/deepseek-v4-pro</code> (максимальное качество контента)
+            </p>
+            <p className="text-indigo-500">Уроки генерируются параллельно (4 потока) — итоговое время ≈ время одного урока × ~3.</p>
           </div>
         </motion.div>
       )}
