@@ -33,7 +33,7 @@ from .prompts import (
 
 logger = logging.getLogger("course-builder.llm")
 
-MAX_SECTION_WORKERS = 1
+MAX_SECTION_WORKERS = 4
 LLM_MAX_RETRIES = 5
 
 
@@ -778,12 +778,15 @@ def generate_all_lessons(
     topic_context: str = "",
     db_url: Optional[str] = None,
     course_id: Optional[str] = None,
+    on_lesson_done=None,
 ) -> dict:
     """
     Генерирует контент для всех частей параллельно.
 
     Args:
         tasks: список кортежей (part_num, part_title, course_title, topic, chunks)
+        on_lesson_done: опциональный callback(part_num, results_so_far) — вызывается
+                        после каждого завершённого урока для сохранения частичного контента
     Returns:
         dict: {part_num: {"content": ..., "key_points": [...], "quiz": [...]}}
     """
@@ -822,6 +825,12 @@ def generate_all_lessons(
                     "key_points": [],
                     "quiz": [],
                 }
+
+            if on_lesson_done:
+                try:
+                    on_lesson_done(part_num, results)
+                except Exception as cb_err:
+                    logger.warning(f"  [part {part_num}] on_lesson_done error: {cb_err}")
 
     elapsed = time.time() - start
     ok = sum(1 for v in results.values() if "Ошибка" not in v.get("content", ""))

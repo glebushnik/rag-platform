@@ -218,6 +218,55 @@ async def _retrieve_chunks(client: httpx.AsyncClient, query: str,
         return []
 
 
+def _save_partial_content_sync(
+    db_url: str,
+    course_id: str,
+    course_title: str,
+    topic: str,
+    parts: List[str],
+    results: dict,
+) -> None:
+    """Сохраняет частично готовый курс в БД после каждого завершённого урока."""
+    import psycopg2
+    modules = []
+    for i, part_title in enumerate(parts, 1):
+        if i not in results:
+            continue
+        data = results[i]
+        modules.append({
+            "title": part_title,
+            "sections": [{
+                "title": part_title,
+                "content": data.get("content", ""),
+                "key_points": data.get("key_points", []),
+                "quiz": data.get("quiz", []),
+            }],
+        })
+    if not modules:
+        return
+    partial_data = {
+        "title": course_title,
+        "description": f"Курс по теме «{topic}»",
+        "learning_objectives": [],
+        "modules": modules,
+        "conclusion": "",
+        "_partial": True,
+        "_total_parts": len(parts),
+    }
+    sync_url = db_url.replace("postgresql+asyncpg://", "postgresql://")
+    conn = psycopg2.connect(sync_url)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE courses SET content=%s, updated_at=NOW() WHERE id=%s",
+            (json.dumps(partial_data, ensure_ascii=False), course_id),
+        )
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+
+
 async def _update_step(db, course_id: str, step: int, step_name: str):
     """Update current generation step in DB for frontend progress display."""
     await db.execute(
@@ -302,16 +351,23 @@ async def _build_course(course_id: str, topic: str, source_ids: Optional[List[st
             for i, p in enumerate(parts, 1):
                 logger.info(f"[{tag}]   Part {i}: {p[:60]}")
 
-            # ── Step 4: Поиск чанков для каждой части ────────────────
+            # ── Step 4: Поиск чанков для каждой части (параллельно) ──────
             t0 = time.time()
-            logger.info(f"[{tag}] ── Step 4/5: Per-part retrieval ({len(parts)} queries) ──")
+            logger.info(f"[{tag}] ── Step 4/5: Per-part retrieval ({len(parts)} queries, parallel) ──")
             await _update_step(db, course_id, 4, "Подбор материалов")
 
             part_chunks: dict[int, List[str]] = {}
             async with httpx.AsyncClient(timeout=60.0) as client:
-                for i, part_title in enumerate(parts, 1):
-                    chunks = await _retrieve_chunks(client, part_title, source_ids, 8)
-                    part_chunks[i] = chunks if chunks else initial_chunks[:5]
+                retrieval_results = await asyncio.gather(
+                    *[_retrieve_chunks(client, part_title, source_ids, 8) for part_title in parts],
+                    return_exceptions=True,
+                )
+            for i, result in enumerate(retrieval_results, 1):
+                if isinstance(result, Exception):
+                    logger.warning(f"[{tag}]   Part {i} retrieval failed: {result}")
+                    part_chunks[i] = initial_chunks[:5]
+                else:
+                    part_chunks[i] = result if result else initial_chunks[:5]
 
             total_retrieved = sum(len(v) for v in part_chunks.values())
             logger.info(f"[{tag}] Step 4 done: {total_retrieved} chunks total in {time.time()-t0:.1f}s")
@@ -335,12 +391,19 @@ async def _build_course(course_id: str, topic: str, source_ids: Optional[List[st
                     part_chunks.get(i, initial_chunks[:5]),
                 ))
 
+            def _on_lesson_done(part_num: int, current_results: dict):
+                _save_partial_content_sync(
+                    db_url, course_id, course_title, topic, parts, current_results,
+                )
+                logger.info(f"[{tag}]   Partial saved: {len(current_results)}/{len(parts)} lessons")
+
             lesson_results = await loop.run_in_executor(
                 None,
                 partial(generate_all_lessons, tasks, direction_id,
                         temperature=tone_temp, tone_suffix=tone_suffix,
                         topic_context=topic_context,
-                        db_url=db_url, course_id=course_id),
+                        db_url=db_url, course_id=course_id,
+                        on_lesson_done=_on_lesson_done),
             )
 
             ok_count = sum(1 for v in lesson_results.values() if "Ошибка" not in v.get("content", ""))
