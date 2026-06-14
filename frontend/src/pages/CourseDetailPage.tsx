@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, ChevronDown, ChevronRight, Download, Share2, Check,
@@ -10,8 +10,73 @@ import { communityApi } from '../api/community'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Skeleton, PageFade } from '../components/Skeleton'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D']
+
+const PROSE_CLS = `prose prose-sm prose-stone dark:prose-invert max-w-none
+  prose-headings:font-semibold prose-headings:tracking-tight
+  prose-h2:text-base prose-h2:mt-6 prose-h2:mb-3
+  prose-h3:text-sm prose-h3:mt-4 prose-h3:mb-2
+  prose-p:text-sm prose-p:leading-relaxed prose-p:text-stone-600 dark:prose-p:text-stone-300
+  prose-li:text-sm prose-li:text-stone-600 dark:prose-li:text-stone-300
+  prose-strong:text-stone-800 dark:prose-strong:text-stone-200
+  prose-code:text-xs prose-code:bg-stone-100 dark:prose-code:bg-stone-700 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded
+  prose-pre:bg-stone-50 dark:prose-pre:bg-stone-900 prose-pre:rounded-xl prose-pre:text-xs
+  prose-table:text-sm`
+
+// Custom components for react-markdown to render GFM tables properly
+const MD_COMPONENTS: Record<string, React.FC<any>> = {
+  table: ({ children }) => (
+    <div className="overflow-x-auto my-4 rounded-xl border border-stone-200 dark:border-stone-700">
+      <table className="min-w-full text-sm border-collapse">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead className="bg-stone-50 dark:bg-stone-800/60">{children}</thead>
+  ),
+  tbody: ({ children }) => <tbody>{children}</tbody>,
+  tr: ({ children }) => (
+    <tr className="border-t border-stone-100 dark:border-stone-700 even:bg-stone-50/40 dark:even:bg-stone-800/20">
+      {children}
+    </tr>
+  ),
+  th: ({ children }) => (
+    <th className="px-3 py-2.5 text-left text-xs font-semibold text-stone-500 dark:text-stone-400 uppercase tracking-wider whitespace-nowrap">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="px-3 py-2.5 text-sm text-stone-600 dark:text-stone-300 align-top leading-relaxed">
+      {children}
+    </td>
+  ),
+}
+
+function CourseMarkdown({ children }: { children: string }) {
+  return (
+    <div className={PROSE_CLS}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>
+        {children}
+      </ReactMarkdown>
+    </div>
+  )
+}
+
+function ModuleSkeleton({ index }: { index: number }) {
+  return (
+    <div className="bg-white dark:bg-stone-800 rounded-2xl border border-stone-100 dark:border-stone-700/50 mb-3 overflow-hidden">
+      <div className="flex items-center gap-3 px-6 py-5">
+        <div className="w-6 h-3.5 rounded bg-stone-100 dark:bg-stone-700 animate-pulse" />
+        <div className="h-3.5 rounded bg-stone-100 dark:bg-stone-700 animate-pulse" style={{ width: `${120 + (index % 3) * 40}px` }} />
+        <div className="ml-auto flex items-center gap-2 text-xs text-stone-300 dark:text-stone-600">
+          <div className="w-1.5 h-1.5 rounded-full bg-stone-200 dark:bg-stone-700 animate-pulse" />
+          Генерируется…
+        </div>
+      </div>
+    </div>
+  )
+}
 
 function QuizSection({ quiz }: { quiz: QuizItem[] }) {
   const [selected, setSelected] = useState<Record<number, number>>({})
@@ -292,19 +357,53 @@ export default function CourseDetailPage() {
   const [publishing, setPublishing] = useState(false)
   const [published, setPublished] = useState(false)
   const [exporting, setExporting] = useState(false)
+  // Index of the module currently being streamed (typewriter animation)
+  const [streamingModuleIdx, setStreamingModuleIdx] = useState<number | null>(null)
+  const seenTitlesRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     if (!id) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+
     const load = async () => {
-      const c = await coursesApi.get(id)
-      setCourse(c)
-      if (c.status === 'generating') {
-        setPolling(true)
-        setTimeout(load, 3000)
-      } else {
-        setPolling(false)
+      try {
+        const c = await coursesApi.get(id)
+        if (cancelled) return
+
+        const modules = c.content?.modules ?? []
+
+        if (c.status === 'generating') {
+          // Find modules that weren't there in the previous poll
+          const newModules = modules
+            .map((m, idx) => ({ m, idx }))
+            .filter(({ m }) => !seenTitlesRef.current.has(m.title))
+
+          if (newModules.length > 0) {
+            // Animate the first new module (lowest index in sorted list)
+            const { idx } = newModules[0]
+            setStreamingModuleIdx(idx)
+            setExpanded(e => ({ ...e, [idx]: true }))
+          }
+
+          // Mark all currently visible modules as seen
+          modules.forEach(m => seenTitlesRef.current.add(m.title))
+
+          setPolling(true)
+          timer = setTimeout(load, 3000)
+        } else {
+          // Course finished
+          setStreamingModuleIdx(null)
+          setPolling(false)
+          seenTitlesRef.current.clear()
+        }
+
+        setCourse(c)
+      } catch {
+        if (!cancelled) timer = setTimeout(load, 5000)
       }
     }
+
     load()
 
     coursesApi.getProgress(id)
@@ -313,6 +412,11 @@ export default function CourseDetailPage() {
         setCompletedSections(new Set(p.completed_sections))
       })
       .catch(() => {})
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [id])
 
   const content = course?.content as CourseContent | undefined
@@ -454,6 +558,15 @@ export default function CourseDetailPage() {
                 />
               </div>
             )}
+            {/* Partial count badge during generation */}
+            {polling && (content?.modules?.length ?? 0) > 0 && (
+              <div className="mt-4 flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-full border border-emerald-200 dark:border-emerald-800/40">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Готово {content!.modules.length} из {(content as any)._total_parts ?? '?'} уроков
+                </span>
+              </div>
+            )}
 
             {content?.description && (
               <p className="mt-5 text-sm text-stone-600 dark:text-stone-300 leading-relaxed">{content.description}</p>
@@ -476,98 +589,104 @@ export default function CourseDetailPage() {
             )}
           </div>
 
-          {content?.modules?.map((mod, mi) => (
-            <div key={mi} className="bg-white dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 mb-3 overflow-hidden">
-              <button
-                onClick={() => setExpanded(e => ({ ...e, [mi]: !e[mi] }))}
-                className="w-full flex items-center justify-between px-6 py-5 text-left hover:bg-stone-50/50 dark:hover:bg-stone-700/30 transition-colors"
+          {content?.modules?.map((mod, mi) => {
+            const isNew = streamingModuleIdx === mi
+            return (
+              <motion.div
+                key={mod.title}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.35, ease: [0.32, 0.72, 0, 1] }}
+                className={`bg-white dark:bg-stone-800 rounded-2xl border mb-3 overflow-hidden transition-colors duration-700 ${
+                  isNew && polling
+                    ? 'border-indigo-200 dark:border-indigo-700/50'
+                    : 'border-stone-200 dark:border-stone-700'
+                }`}
               >
-                <div className="min-w-0 mr-4">
-                  <h3 className="font-semibold text-stone-900 dark:text-stone-100 text-sm">
-                    <span className="text-stone-400 font-normal mr-2">{String(mi + 1).padStart(2, '0')}</span>
-                    {mod.title}
-                  </h3>
-                  {mod.description && (
-                    <p className="text-xs text-stone-400 mt-1 truncate">{mod.description}</p>
-                  )}
-                </div>
-                {expanded[mi]
-                  ? <ChevronDown size={16} className="text-stone-400 shrink-0" />
-                  : <ChevronRight size={16} className="text-stone-400 shrink-0" />}
-              </button>
+                <button
+                  onClick={() => setExpanded(e => ({ ...e, [mi]: !e[mi] }))}
+                  className="w-full flex items-center justify-between px-6 py-5 text-left hover:bg-stone-50/50 dark:hover:bg-stone-700/30 transition-colors"
+                >
+                  <div className="min-w-0 mr-4">
+                    <h3 className="font-semibold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-2">
+                      <span className="text-stone-400 font-normal">{String(mi + 1).padStart(2, '0')}</span>
+                      {mod.title}
+                      {isNew && polling && (
+                        <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                      )}
+                    </h3>
+                  </div>
+                  {expanded[mi]
+                    ? <ChevronDown size={16} className="text-stone-400 shrink-0" />
+                    : <ChevronRight size={16} className="text-stone-400 shrink-0" />}
+                </button>
 
-              <AnimatePresence>
-                {expanded[mi] && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.25, ease: [0.32, 0.72, 0, 1] }}
-                    className="overflow-hidden"
-                  >
-                    {mod.sections?.map((sec, si) => {
-                      const sectionKey = `${mi}-${si}`
-                      const isDone = completedSections.has(sectionKey)
-                      return (
-                        <div key={si} className="px-6 py-5 border-t border-stone-100 dark:border-stone-700">
-                          <div className="flex items-start justify-between gap-3 mb-3">
-                            <h4 className="font-semibold text-stone-800 dark:text-stone-200 text-sm">{sec.title}</h4>
-                            <button
-                              onClick={() => toggleSection(sectionKey)}
-                              className={`shrink-0 p-1 rounded-lg transition-colors ${
-                                isDone
-                                  ? 'text-accent bg-accent/10'
-                                  : 'text-stone-300 hover:text-accent hover:bg-accent/5 dark:text-stone-600'
-                              }`}
-                              title={isDone ? 'Отметить как непрочитанное' : 'Отметить как прочитанное'}
-                            >
-                              <CheckCircle size={18} />
-                            </button>
-                          </div>
-
-                          {/* Markdown content */}
-                          <div className="prose prose-sm prose-stone dark:prose-invert max-w-none
-                            prose-headings:font-semibold prose-headings:tracking-tight
-                            prose-h2:text-base prose-h2:mt-6 prose-h2:mb-3
-                            prose-h3:text-sm prose-h3:mt-4 prose-h3:mb-2
-                            prose-p:text-sm prose-p:leading-relaxed prose-p:text-stone-600 dark:prose-p:text-stone-300
-                            prose-li:text-sm prose-li:text-stone-600 dark:prose-li:text-stone-300
-                            prose-strong:text-stone-800 dark:prose-strong:text-stone-200
-                            prose-code:text-xs prose-code:bg-stone-100 dark:prose-code:bg-stone-700 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded
-                            prose-pre:bg-stone-50 dark:prose-pre:bg-stone-900 prose-pre:rounded-xl prose-pre:text-xs
-                          ">
-                            <ReactMarkdown>{sec.content}</ReactMarkdown>
-                          </div>
-
-                          {/* Key points */}
-                          {sec.key_points?.length > 0 && (
-                            <div className="mt-4">
-                              <p className="text-xs font-medium text-stone-400 uppercase tracking-wider mb-2">
-                                Ключевые тезисы
-                              </p>
-                              <div className="flex flex-wrap gap-1.5">
-                                {sec.key_points.map((kp, ki) => (
-                                  <span
-                                    key={ki}
-                                    className="px-2.5 py-1 text-xs text-accent bg-accent/10 rounded-md"
-                                  >
-                                    {kp}
-                                  </span>
-                                ))}
-                              </div>
+                <AnimatePresence>
+                  {expanded[mi] && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.25, ease: [0.32, 0.72, 0, 1] }}
+                      className="overflow-hidden"
+                    >
+                      {mod.sections?.map((sec, si) => {
+                        const sectionKey = `${mi}-${si}`
+                        const isDone = completedSections.has(sectionKey)
+                        return (
+                          <div key={si} className="px-6 py-5 border-t border-stone-100 dark:border-stone-700">
+                            <div className="flex items-start justify-between gap-3 mb-3">
+                              <h4 className="font-semibold text-stone-800 dark:text-stone-200 text-sm">{sec.title}</h4>
+                              {!polling && (
+                                <button
+                                  onClick={() => toggleSection(sectionKey)}
+                                  className={`shrink-0 p-1 rounded-lg transition-colors ${
+                                    isDone
+                                      ? 'text-accent bg-accent/10'
+                                      : 'text-stone-300 hover:text-accent hover:bg-accent/5 dark:text-stone-600'
+                                  }`}
+                                  title={isDone ? 'Отметить как непрочитанное' : 'Отметить как прочитанное'}
+                                >
+                                  <CheckCircle size={18} />
+                                </button>
+                              )}
                             </div>
-                          )}
+                            <CourseMarkdown>{sec.content}</CourseMarkdown>
+                            {sec.key_points?.length > 0 && (
+                              <div className="mt-4">
+                                <p className="text-xs font-medium text-stone-400 uppercase tracking-wider mb-2">
+                                  Ключевые тезисы
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {sec.key_points.map((kp, ki) => (
+                                    <span key={ki} className="px-2.5 py-1 text-xs text-accent bg-accent/10 rounded-md">
+                                      {kp}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            <QuizSection quiz={sec.quiz || []} />
+                          </div>
+                        )
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </motion.div>
+            )
+          })}
 
-                          {/* Quiz */}
-                          <QuizSection quiz={sec.quiz || []} />
-                        </div>
-                      )
-                    })}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          ))}
+          {/* Skeleton placeholders for pending lessons */}
+          {polling && (() => {
+            const total = (content as any)?._total_parts ?? 0
+            const done = content?.modules?.length ?? 0
+            const pending = total - done
+            if (pending <= 0) return null
+            return Array.from({ length: pending }, (_, i) => (
+              <ModuleSkeleton key={`skel-${done + i}`} index={done + i} />
+            ))
+          })()}
 
           {content?.conclusion && (
             <div className="bg-white dark:bg-stone-800 rounded-2xl border border-stone-200 dark:border-stone-700 p-6 mt-1">
