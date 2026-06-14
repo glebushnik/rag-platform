@@ -28,7 +28,7 @@ def _update_source_status(source_id: str, status: str, error: str = None):
             )
         else:
             conn.execute(
-                text("UPDATE sources SET status=:s, updated_at=NOW() WHERE id=:id"),
+                text("UPDATE sources SET status=:s, error_message=NULL, updated_at=NOW() WHERE id=:id"),
                 {"s": status, "id": source_id},
             )
 
