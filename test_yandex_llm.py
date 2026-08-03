@@ -22,7 +22,7 @@ FULL_MODEL = f"gpt://{FOLDER_ID}/{MODEL_ID}"
 
 print(f"Base URL : {BASE_URL}")
 print(f"Model    : {FULL_MODEL}")
-print(f"API Key  : {API_KEY[:12]}...{API_KEY[-4:]}")
+print("API Key  : configured")
 print("-" * 60)
 
 # Test via chat/completions (OpenAI-compatible)

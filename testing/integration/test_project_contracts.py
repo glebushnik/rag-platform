@@ -233,3 +233,82 @@ def test_материалы_тестирования_содержат_обяза
 )
 def test_нагрузочный_скрипт_содержит_пороги_и_входные_параметры(fragment):
     assert fragment in read("testing/load/growinai_load_test.js")
+
+
+def test_диагностический_скрипт_не_выводит_фрагменты_api_ключа():
+    script = read("test_yandex_llm.py")
+
+    assert "API_KEY[:" not in script
+    assert "API_KEY[-" not in script
+
+
+def test_gateway_использует_поддерживаемую_jwt_библиотеку():
+    requirements = read("gateway/requirements.txt")
+    gateway = read("gateway/app/main.py")
+
+    assert "PyJWT[crypto]==2.13.0" in requirements
+    assert "python-jose" not in requirements
+    assert "except jwt.PyJWTError" in gateway
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "ingestion-service/app/main.py",
+        "embedding-service/app/main.py",
+        "retrieval-service/app/main.py",
+        "course-builder-service/app/main.py",
+        "email-service/app/main.py",
+        "notifications-service/app/main.py",
+    ],
+)
+def test_внутренние_сервисы_не_разрешают_wildcard_cors(path):
+    assert 'allow_origins=["*"]' not in read(path)
+
+
+def test_docker_compose_публикует_порты_только_на_loopback():
+    compose = read("docker-compose.yml")
+    published_ports = [
+        line.strip()[3:-1]
+        for line in compose.splitlines()
+        if line.strip().startswith('- "') and line.strip().endswith('"')
+    ]
+
+    assert published_ports
+    assert all(port.startswith("127.0.0.1:") for port in published_ports)
+
+
+def test_jwt_secret_не_имеет_значения_по_умолчанию():
+    compose = read("docker-compose.yml")
+    env_example = read(".env.example")
+    gateway_config = read("gateway/app/config.py")
+    auth_config = read("auth-service/src/main/resources/application.yml")
+
+    assert "${JWT_SECRET:?" in compose
+    assert "JWT_SECRET=\n" in env_example
+    assert "jwt_secret: str =" not in gateway_config
+    assert "secret: ${JWT_SECRET}" in auth_config
+    assert "secret: ${JWT_SECRET:" not in auth_config
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "embedding-service/requirements.txt",
+        "retrieval-service/requirements.txt",
+    ],
+)
+def test_cpu_сервисы_не_устанавливают_cuda_сборку_torch(path):
+    requirements = read(path)
+
+    assert "--extra-index-url" not in requirements
+    assert "torch-2.13.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl" in requirements
+    assert "torch-2.13.0%2Bcpu-cp311-cp311-manylinux_2_28_aarch64.whl" in requirements
+    assert 'torch==2.13.0; sys_platform != "linux"' in requirements
+
+
+def test_frontend_docker_context_не_включает_локальные_артефакты():
+    dockerignore = read("frontend/.dockerignore")
+
+    assert "node_modules" in dockerignore
+    assert "dist" in dockerignore

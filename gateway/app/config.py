@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     course_builder_service_url: str = "http://course-builder-service:8005"
     email_service_url: str = "http://email-service:8006"
     notifications_service_url: str = "http://notifications-service:8007"
-    jwt_secret: str = "supersecretkey32charsminimumhereXX"
+    jwt_secret: str
     jwt_algorithm: str = "HS256"
 
     class Config:

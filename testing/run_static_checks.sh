@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 echo "== проверка docker compose config =="
-docker compose config >/tmp/rag-platform-compose-config.yml
+JWT_SECRET="test-only-secret-with-at-least-32-characters" \
+  docker compose config >/tmp/rag-platform-compose-config.yml
 echo "OK"
 
 echo "== синтаксическая проверка Python =="
@@ -19,6 +20,9 @@ echo "OK"
 
 echo "== unit- и интеграционные тесты =="
 python3 -m pytest -q testing/unit testing/integration
+
+echo "== сборка auth-service =="
+(cd auth-service && mvn -q test)
 
 echo "== сборка frontend =="
 (cd frontend && npm run build)

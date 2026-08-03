@@ -1,5 +1,4 @@
 import logging
-import uuid
 import httpx
 from celery import Celery
 from sqlalchemy import create_engine, text

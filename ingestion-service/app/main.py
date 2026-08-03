@@ -2,7 +2,6 @@ import os
 import uuid
 import aiofiles
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Header
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -15,7 +14,6 @@ from .models import Source
 from .tasks import enqueue_parse
 
 app = FastAPI(title="Ingestion Service", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 CONTENT_TYPE_MAP = {
     "application/pdf": "pdf",

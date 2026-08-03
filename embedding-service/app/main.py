@@ -1,19 +1,16 @@
 import uuid
 import logging
 from fastapi import FastAPI, HTTPException, Depends
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from typing import List
 
-from .config import settings
 from .database import get_db
 from .embedder import embed_texts
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Embedding Service", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 class EmbedRequest(BaseModel):

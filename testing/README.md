@@ -10,7 +10,7 @@
 - `load/load_test_cases.md` — 40 нагрузочных тест-кейсов.
 - `test_case_catalog.md` — общий каталог из 160 тест-кейсов по unit-тестированию, интеграционному/API-тестированию, тестированию интерфейса и удобства использования, нагрузочному тестированию.
 - `api_health_check.py` — smoke-проверка health endpoint-ов запущенного Docker Compose-стека.
-- `run_static_checks.sh` — общий скрипт проверки Docker Compose, Python-модулей, тестовых скриптов, pytest и frontend build.
+- `run_static_checks.sh` — общий скрипт проверки Docker Compose, Python-модулей, тестовых скриптов, pytest, сборки auth-service и frontend build.
 - `load/growinai_load_test.js` — k6-сценарий нагрузки для авторизованных read-only операций.
 
 Дополнительно в план тестирования включены существующие проектные скрипты `../e2e_test.sh` и `../test_yandex_llm.py`.

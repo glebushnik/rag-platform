@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: ragpass
       POSTGRES_DB: ragplatform
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/migrations:/docker-entrypoint-initdb.d
@@ -21,7 +21,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -31,12 +31,12 @@ services:
   auth-service:
     build: ./auth-service
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ragplatform
       SPRING_DATASOURCE_USERNAME: raguser
       SPRING_DATASOURCE_PASSWORD: ragpass
-      JWT_SECRET: ${JWT_SECRET:-supersecretkey32charsminimumhereXX}
+      JWT_SECRET: ${JWT_SECRET:?Create .env and set JWT_SECRET}
       JWT_EXPIRATION: 86400000
       JWT_REFRESH_EXPIRATION: 604800000
     depends_on:
@@ -46,7 +46,7 @@ services:
   gateway:
     build: ./gateway
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       AUTH_SERVICE_URL: http://auth-service:8080
       INGESTION_SERVICE_URL: http://ingestion-service:8001
@@ -55,7 +55,7 @@ services:
       COURSE_BUILDER_SERVICE_URL: http://course-builder-service:8005
       EMAIL_SERVICE_URL: http://email-service:8006
       NOTIFICATIONS_SERVICE_URL: http://notifications-service:8007
-      JWT_SECRET: ${JWT_SECRET:-supersecretkey32charsminimumhereXX}
+      JWT_SECRET: ${JWT_SECRET:?Create .env and set JWT_SECRET}
     depends_on:
       - auth-service
       - ingestion-service
@@ -67,7 +67,7 @@ services:
   ingestion-service:
     build: ./ingestion-service
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     environment:
       DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
       REDIS_URL: redis://redis:6379/0
@@ -97,7 +97,7 @@ services:
   embedding-service:
     build: ./embedding-service
     ports:
-      - "8003:8003"
+      - "127.0.0.1:8003:8003"
     environment:
       DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
       CELERY_BROKER_URL: redis://redis:6379/1
@@ -112,7 +112,7 @@ services:
   retrieval-service:
     build: ./retrieval-service
     ports:
-      - "8004:8004"
+      - "127.0.0.1:8004:8004"
     environment:
       DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
@@ -123,7 +123,7 @@ services:
   course-builder-service:
     build: ./course-builder-service
     ports:
-      - "8005:8005"
+      - "127.0.0.1:8005:8005"
     dns:
       - 8.8.8.8
       - 8.8.4.4
@@ -142,7 +142,7 @@ services:
   email-service:
     build: ./email-service
     ports:
-      - "8006:8006"
+      - "127.0.0.1:8006:8006"
     environment:
       DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
       REDIS_URL: redis://redis:6379/0
@@ -163,7 +163,7 @@ services:
   notifications-service:
     build: ./notifications-service
     ports:
-      - "8007:8007"
+      - "127.0.0.1:8007:8007"
     environment:
       DATABASE_URL: postgresql+asyncpg://raguser:ragpass@postgres:5432/ragplatform
       REDIS_URL: redis://redis:6379/0
@@ -176,13 +176,13 @@ services:
   mailhog:
     image: mailhog/mailhog:latest
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
 
   frontend:
     build: ./frontend
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"
     environment:
       VITE_API_URL: http://localhost:8000
     depends_on:

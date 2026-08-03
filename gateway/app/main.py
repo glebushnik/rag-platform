@@ -3,9 +3,9 @@ import time
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 import httpx
-from jose import jwt, JWTError
+import jwt
 from .config import settings
 
 logging.basicConfig(
@@ -67,7 +67,7 @@ async def analytics_bff(request: Request):
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256", "HS384", "HS512"])
         user_id = payload.get("sub", "")
-    except JWTError:
+    except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
 
     headers = {"X-User-Id": user_id}
@@ -144,7 +144,7 @@ async def gateway(request: Request, path: str):
                 "X-User-Email": payload.get("email", ""),
                 "X-User-Role": payload.get("role", "USER"),
             }
-        except JWTError:
+        except jwt.PyJWTError:
             raise HTTPException(status_code=401, detail="Invalid token")
 
     target_url = route_to_url(full_path)

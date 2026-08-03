@@ -4,7 +4,6 @@ import logging
 import time
 import traceback
 from fastapi import FastAPI, HTTPException, Depends, Header, BackgroundTasks
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
@@ -19,7 +18,7 @@ from .config import settings
 from .database import get_db
 from .llm import (
     step_classify, step_summarize, step_outline, generate_all_lessons,
-    load_tone, mock_course,
+    load_tone,
 )
 
 # ── Logging config ───────────────────────────────────────────────────────────
@@ -31,7 +30,6 @@ logging.basicConfig(
 logger = logging.getLogger("course-builder")
 
 app = FastAPI(title="Course Builder Service", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 @app.on_event("startup")
@@ -1176,7 +1174,6 @@ async def list_community_courses(
 
     # Check which ones user liked
     if rows:
-        pub_ids = [str(r.pub_id) for r in rows]
         liked_res = await db.execute(
             text("SELECT published_course_id FROM course_likes WHERE user_id = :uid"),
             {"uid": user_id},
